@@ -165,3 +165,35 @@ export async function enviarArchivo(opts: {
     return { ok: false, error: String(e).slice(0, 300) };
   }
 }
+
+export type MensajeChat = { time: number; fromMe: boolean; status: string; texto: string; errorCode?: number };
+
+/**
+ * Los últimos mensajes del chat de una persona, del más viejo al más nuevo. Sirve para saber qué le
+ * salió, si le llegó, si lo leyó y si contestó, sin depender de lo que el bot guardó en Redis.
+ * `fromMe` es lo que mandamos nosotros (plantillas, PDF, respuestas); el texto va en `message.text`.
+ */
+export async function historialChat(
+  phoneE164: string,
+  limite = 80,
+  licenseId = config.chatappLicenseId,
+): Promise<{ ok: true; mensajes: MensajeChat[] } | { ok: false; error: string }> {
+  if (!licenseId) return { ok: false, error: 'Falta CHATAPP_LICENSE_ID' };
+  const chatId = phoneE164.replace(/^\+/, '');
+  try {
+    const j = await pedir(`/licenses/${licenseId}/messengers/${MENSAJERO}/chats/${chatId}/messages?limit=${limite}`);
+    const items: any[] = Array.isArray(j?.data?.items) ? j.data.items : [];
+    const mensajes = items
+      .map((m) => ({
+        time: Number(m.time) || 0,
+        fromMe: Boolean(m.fromMe),
+        status: String(m.status ?? ''),
+        texto: String(m.message?.text ?? m.message?.caption ?? ''),
+        ...(m.error?.code ? { errorCode: Number(m.error.code) } : {}),
+      }))
+      .sort((a, z) => a.time - z.time);
+    return { ok: true, mensajes };
+  } catch (e) {
+    return { ok: false, error: String(e).slice(0, 300) };
+  }
+}

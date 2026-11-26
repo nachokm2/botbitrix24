@@ -627,6 +627,26 @@ export const config = {
   reactivacionDiasMax: Number(process.env.REACTIVACION_DIAS_MAX ?? 45) || 45,
   reactivacionMaxDiario: Number(process.env.REACTIVACION_MAX_DIARIO ?? 30) || 0,
   reactivacionHora: Number(process.env.REACTIVACION_HORA ?? 11),
+  // Seguimiento con plantilla del modo internacional (crm/seguimientoPlantillasInternacional.ts): a quien dejó
+  // sus datos en el formulario, recibió la primera plantilla y no contestó, se le escribe de nuevo con otra
+  // plantilla de categoría UTILIDAD. La de marketing no sirve: Meta la rechaza con el error 131049 en casi
+  // todo India. Apagado por defecto. PLANTILLAS son los ids de ChatApp de las de seguimiento, en orden; HORAS,
+  // cuánto esperar tras el último mensaje nuestro antes de cada una; ETAPA, la etapa de las negociaciones de
+  // quien aún no contesta; TITULO, un trozo del título que dejó el formulario (la etapa la comparten las negociaciones
+  // de Chile); DIAS_MAX, hasta cuántos días después de crearse la negociación se insiste.
+  internacionalSeguimientoActivo: (process.env.INTERNACIONAL_SEGUIMIENTO_ACTIVO ?? '').toLowerCase() === 'true',
+  internacionalSeguimientoPlantillas: (process.env.INTERNACIONAL_SEGUIMIENTO_PLANTILLAS ?? '')
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean),
+  internacionalSeguimientoHoras: (process.env.INTERNACIONAL_SEGUIMIENTO_HORAS ?? '20,48')
+    .split(',')
+    .map((x) => Number(x.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0),
+  internacionalSeguimientoEtapa: (process.env.INTERNACIONAL_SEGUIMIENTO_ETAPA ?? '').trim(),
+  internacionalSeguimientoTitulo: (process.env.INTERNACIONAL_SEGUIMIENTO_TITULO ?? '').trim(),
+  internacionalSeguimientoDiasMax: Number(process.env.INTERNACIONAL_SEGUIMIENTO_DIAS_MAX ?? 7) || 7,
+  internacionalSeguimientoMaxDiario: Number(process.env.INTERNACIONAL_SEGUIMIENTO_MAX_DIARIO ?? 30) || 0,
   // Orden de los parámetros de la plantilla, separados por coma. Tokens: nombre, asesor, programa,
   // organizacion. Cada plantilla aprobada tiene su propio orden de {{n}}, así que esto es
   // configuración: cambiar de plantilla no debería obligar a tocar el código.

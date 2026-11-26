@@ -24,6 +24,7 @@ import { iniciarVigilanciaCanal } from './ai/vigilanciaCanal';
 import { iniciarVigilanciaSalud } from './bitrix/salud';
 import { iniciarPrimerContacto } from './crm/primerContacto';
 import { iniciarReactivacion } from './crm/reactivacion';
+import { iniciarSeguimientoPlantillasInternacional } from './crm/seguimientoPlantillasInternacional';
 import { iniciarBarridoSeguimientos } from './ai/seguimiento';
 import { iniciarRetomaDeChats, retomarChatManual } from './ai/retomarChat';
 import { snapshot } from './obs/metrics';
@@ -280,6 +281,7 @@ initDb(arrancarTareasConPostgres)
     iniciarVigilanciaSalud(); // avisa si el OAuth o el webhook dejan de funcionar
     iniciarPrimerContacto(); // no-op salvo PRIMER_CONTACTO_ACTIVO=true con plantilla
     iniciarReactivacion(); // no-op salvo REACTIVACION_ACTIVA=true con plantilla
+    iniciarSeguimientoPlantillasInternacional(); // no-op salvo INTERNACIONAL_SEGUIMIENTO_ACTIVO=true con plantillas
   })
   .catch((e) => log.error('initDb error', { err: String(e) }));
 
