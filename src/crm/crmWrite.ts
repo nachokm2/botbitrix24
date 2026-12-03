@@ -179,7 +179,7 @@ export async function addNota(type: CrmEntity['type'], id: number, data: DatosCl
  * conserva las entradas actuales (con su ID) y agrega la nueva solo si no está ya presente.
  * Así se actualiza el dato del cliente sin perder, p. ej., el número de WhatsApp.
  */
-function mergeMultifield(existing: BitrixMultifield[] | undefined, value: string, type: string): BitrixMultifield[] {
+export function mergeMultifield(existing: BitrixMultifield[] | undefined, value: string, type: string): BitrixMultifield[] {
   const arr: BitrixMultifield[] = Array.isArray(existing)
     ? existing.map((e) => ({ ID: e.ID, VALUE: e.VALUE, VALUE_TYPE: e.VALUE_TYPE ?? type }))
     : [];

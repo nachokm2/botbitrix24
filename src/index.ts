@@ -13,6 +13,7 @@ import { vapiEvents, voiceOutbound, verifyVapiSecret, whatsappInboundCall } from
 import { vapiChatCompletions } from './routes/vapiLlm';
 import { webchatMessage, webchatPage } from './routes/webchat';
 import { metaVerify, verifyMetaSignature, metaWebhook } from './routes/meta';
+import { formularioWhatsAppWebhook } from './routes/formularioWhatsApp';
 import { dashboardPage, metricsSummary, conversacionDetalle } from './routes/dashboard';
 import { callsPage, callsData } from './routes/calls';
 import { initDb, dbRecentAudit, dbEnabled, dbHealth, startRetentionSweep, dbConfigPublicadas } from './store/db';
@@ -257,6 +258,13 @@ if (marca.otrosCanales) {
   // Meta lo llama una sola vez al suscribir). POST = webhook de mensajes, con verificación de firma.
   app.get('/webhooks/meta', metaVerify);
   app.post('/webhooks/meta', strictLimiter, verifyMetaSignature, manejarAsync(metaWebhook));
+}
+
+// Formulario de WhatsApp de los anuncios de Carver. Sin strictLimiter: Meta manda aquí todos los mensajes del
+// número. Sin META_VERIFY_TOKEN y META_APP_SECRET, la ruta rechaza todo.
+if (marca.key === 'carver') {
+  app.get('/webhooks/whatsapp', metaVerify);
+  app.post('/webhooks/whatsapp', verifyMetaSignature, manejarAsync(formularioWhatsAppWebhook));
 }
 
 // Errores de cualquier ruta, incluido el rechazo de un handler async: se registran y se responde 500.
