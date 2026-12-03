@@ -24,11 +24,14 @@ let participantes: any[] = [
 ];
 /** entity_id que devuelve im.dialog.get (conector|LÍNEA|teléfono|user); vacío por defecto. */
 let dialogEntityId = '';
+/** Lo que devuelve crm.deal.get (embudo y responsable); vacío = negociación sin datos. */
+let negociacion: any = {};
 const crm = async (method: string, params: any, auth?: any) => {
   llamadas.push({ method, params, auth });
   if (method === 'user.get') return usuarioDelPortal;
   if (method === 'im.dialog.users.list') return participantes;
   if (method === 'im.dialog.get') return { entity_id: dialogEntityId };
+  if (method === 'crm.deal.get') return negociacion;
   return {};
 };
 mock.module('../src/bitrix/client.ts', {
@@ -396,4 +399,47 @@ test('al derivar sin asesor vigente, el chat va a esa persona y no a la cola, DE
   assert.equal(llamadas[traspaso].params.LEAVE, 'N');
   assert.equal(llamadas.filter((c) => c.method === 'imopenlines.bot.session.operator').length, 0, 'no pasa por la cola');
   _limpiarCacheOperadores();
+});
+
+// Con el bot de Carver apagado (03-12-2026) todos los chats iban a la cola, la cola se los daba a una
+// sola persona y ella los repartía a mano, aunque la negociación ya tuviera asesor.
+test('con el bot apagado, el chat va al asesor de la negociación; sin uno válido, a la cola', async () => {
+  const { config } = await import('../src/config');
+  const { _limpiarCacheListaBlanca } = await import('../src/core/listaBlanca');
+  const { _vaciarCacheUsuarios } = await import('../src/crm/directory');
+  const antes = { lineas: config.openlinesLineasPermitidas, derivar: config.derivarATodo, embudos: config.embudosPropios };
+  Object.assign(config, { openlinesLineasPermitidas: ['ninguna'], derivarATodo: 62741, embudosPropios: [73] });
+  dialogEntityId = 'ank_chats_app24_ca_whats_app|31|56900000000|805047';
+
+  let n = 0;
+  const entregar = async (deal: any, activo = true) => {
+    n++;
+    negociacion = deal;
+    usuarioDelPortal = [{ ID: String(deal.ASSIGNED_BY_ID), NAME: 'Asesor', LAST_NAME: 'Prueba', ACTIVE: activo, UF_DEPARTMENT: [511] }];
+    _limpiarCacheListaBlanca();
+    _vaciarCacheUsuarios();
+    llamadas.length = 0;
+    auditorias.length = 0;
+    const ev: any = eventoDe(700 + n, `18000${n}`, '767389', `chat-apagado-${n}`);
+    ev.body.data.PARAMS.CHAT_ENTITY_DATA_2 = 'LEAD|0|COMPANY|0|CONTACT|0|DEAL|9001';
+    botMessageHandler(ev, res);
+    await esperar(() => auditorias.some((a) => a.detail?.motivo === 'linea_no_permitida'));
+    assert.equal(llamadas.filter((c) => c.method === 'imbot.message.add').length, 0, 'no le escribe al cliente');
+    return {
+      asesor: llamadas.find((c) => c.method === 'imopenlines.bot.session.transfer')?.params.USER_ID ?? null,
+      cola: llamadas.some((c) => c.method === 'imopenlines.bot.session.operator'),
+    };
+  };
+
+  assert.deepEqual(await entregar({ CATEGORY_ID: '73', ASSIGNED_BY_ID: '668179' }), { asesor: 668179, cola: false });
+  assert.deepEqual(await entregar({ CATEGORY_ID: '73', ASSIGNED_BY_ID: '62741' }), { asesor: null, cola: true }, 'el punto de entrada reparte, no atiende');
+  assert.deepEqual(await entregar({ CATEGORY_ID: '1', ASSIGNED_BY_ID: '9' }), { asesor: null, cola: true }, 'negociación de otra marca');
+  assert.deepEqual(await entregar({ CATEGORY_ID: '73', ASSIGNED_BY_ID: '668179' }, false), { asesor: null, cola: true }, 'asesor inactivo');
+
+  Object.assign(config, { openlinesLineasPermitidas: antes.lineas, derivarATodo: antes.derivar, embudosPropios: antes.embudos });
+  dialogEntityId = '';
+  negociacion = {};
+  usuarioDelPortal = [];
+  _limpiarCacheListaBlanca();
+  _vaciarCacheUsuarios();
 });

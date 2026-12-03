@@ -46,7 +46,7 @@ import { esperarComoHumano } from '../core/ritmoHumano';
 import { anotarEntrante, fueAbsorbido, esperarFinDeRafaga, tomarRafaga } from '../core/rafaga';
 import { esEnvioNuestroPorChatApp, esRespuestaAutomaticaDeNegocio, adjuntosSonDeLaPlantilla } from '../core/ecos';
 import { asignarAsesorPorTurno } from '../crm/asignacionAsesores';
-import { entregarSesion } from '../crm/entregaChat';
+import { asesorDelChat, entregarSesion } from '../crm/entregaChat';
 import { asesorSinBotACargo } from '../crm/asesorSinBot';
 import { createSemaphore } from '../util/concurrency';
 import { withKeyedLock } from '../util/distlock';
@@ -193,21 +193,24 @@ async function handle(req: Request) {
     if (!linea || !config.openlinesLineasPermitidas.includes(linea)) {
       // Callar no basta. Si Bitrix tiene el bot asignado a esa línea con "No transferir", nadie más
       // recibe el chat y el cliente le escribe al vacío: el 31-10-2026 alguien mandó cuatro "Hola"
-      // sin respuesta (chat 1517289). Se entrega a la cola una vez por sesión, igual que en el
-      // horario de asesores.
+      // sin respuesta (chat 1517289). Se entrega una vez por sesión: al asesor de la negociación y, si
+      // no hay uno que pueda atender, a la cola. Con todo a la cola, los chats le llegaban a una sola
+      // persona que los repartía a mano (03-12-2026, con el bot de Carver apagado).
       const ses = sesionOpenLines(params.CHAT_ENTITY_DATA_1 ?? params?.CHAT?.CHAT_ENTITY_DATA_1);
       let entregada = false;
+      let destino: 'persona' | 'cola' | null = null;
       if (chatId && (await once(`entrega:linea:${dialogId}:${ses ?? '-'}`, 24 * 3600))) {
         try {
-          await callBitrix('imopenlines.bot.session.operator', { CHAT_ID: chatId }, auth);
+          const asesor = await asesorDelChat(await resolveAllEntities(params, chatId, auth), auth);
+          destino = await entregarSesion(chatId, asesor, auth);
           entregada = true;
         } catch (e) {
           // "Operator is not a bot": la sesión ya la tiene una persona.
-          log.warn('no se pudo entregar a la cola un chat de una línea no permitida', { err: String(e), dialogId, chatId });
+          log.warn('no se pudo entregar un chat de una línea no permitida', { err: String(e), dialogId, chatId });
         }
       }
-      void audit({ type: 'bot_en_silencio', dialogId, detail: { motivo: 'linea_no_permitida', chatId, linea: linea ?? null, entregada } });
-      return log.info('botMessage: línea fuera de la lista permitida; bot en silencio', { dialogId, chatId, linea, entregada });
+      void audit({ type: 'bot_en_silencio', dialogId, detail: { motivo: 'linea_no_permitida', chatId, linea: linea ?? null, entregada, destino } });
+      return log.info('botMessage: línea fuera de la lista permitida; bot en silencio', { dialogId, chatId, linea, entregada, destino });
     }
   }
 
