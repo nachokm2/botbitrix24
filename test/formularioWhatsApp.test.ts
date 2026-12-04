@@ -54,8 +54,12 @@ beforeEach(() => {
   auditorias.length = 0;
   respuestas = {
     'crm.duplicate.findbycomm': () => ({ CONTACT: [10, 20, 30] }),
-    // Más reciente primero; el 10 es de otra línea.
-    'crm.contact.list': () => [{ ID: '10', IM: im(17) }, { ID: '20', IM: im(31) }, { ID: '30', IM: im(31) }],
+    // El 10 es de otra línea; de los otros dos, el 20 es el de la actividad más reciente.
+    'crm.contact.list': () => [
+      { ID: '10', IM: im(17), LAST_ACTIVITY_TIME: '2026-12-04T15:00:00+03:00' },
+      { ID: '30', IM: im(31), LAST_ACTIVITY_TIME: '2026-11-01T10:00:00+03:00' },
+      { ID: '20', IM: im(31), LAST_ACTIVITY_TIME: '2026-12-04T14:00:00+03:00' },
+    ],
     'crm.contact.get': () => ({ EMAIL: [{ ID: '5', VALUE: 'vieja@correo.com', VALUE_TYPE: 'WORK' }] }),
     'crm.contact.update': () => true,
   };
@@ -74,6 +78,15 @@ test('guarda programa, género, edad, nombre y correo en el contacto del chat de
       EMAIL: [{ ID: '5', VALUE: 'vieja@correo.com', VALUE_TYPE: 'WORK' }, { VALUE: 'ana@correo.com', VALUE_TYPE: 'WORK' }],
     },
   }]);
+});
+
+test('si el chat está en un lead, se actualiza el contacto de ese lead', async () => {
+  // Primer formulario real (04-12-2026): ningún contacto tenía el chat de Carver; lo tenía el lead.
+  respuestas['crm.duplicate.findbycomm'] = () => ({ CONTACT: [10, 40], LEAD: [7] });
+  respuestas['crm.contact.list'] = () => [{ ID: '10', IM: im(17) }, { ID: '40', IM: [] }];
+  respuestas['crm.lead.list'] = () => [{ ID: '7', IM: im(31), CONTACT_ID: '40', LAST_ACTIVITY_TIME: '2026-12-04T15:38:28+03:00' }];
+  await procesarWebhook(webhook('wamid.5'), [0]);
+  assert.equal(actualizaciones()[0].id, 40);
 });
 
 test('un reintento de Meta no escribe dos veces', async () => {

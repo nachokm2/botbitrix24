@@ -87,21 +87,22 @@ export function separarNombre(completo: string): { nombre: string; apellido: str
 
 /**
  * El contacto del chat. Un mismo teléfono puede estar en varios (en la prueba del 03-12-2026, en once): se
- * toma el que tiene el chat de WhatsApp de Carver y la actividad más reciente, que es la de este mensaje.
+ * toma el de la ficha que tiene el chat de WhatsApp de Carver y la actividad más reciente, que es la de este
+ * mensaje. Esa ficha puede ser un lead con su contacto aparte, y el contacto no tener el chat (caso del
+ * 04-12-2026: el primer formulario real no se guardó por buscar solo en contactos).
  */
 export async function contactoDelChat(telefono: string, auth: Auth): Promise<number> {
-  const r = await callCrm<BitrixDuplicateResult>('crm.duplicate.findbycomm', { type: 'PHONE', entity_type: 'CONTACT', values: [`+${telefono}`] }, auth);
-  const ids = Array.isArray(r?.CONTACT) ? r.CONTACT.map(Number).filter(Boolean) : [];
-  if (!ids.length) return 0;
-  const lista = await callCrm<any[]>(
-    'crm.contact.list',
-    { filter: { '@ID': ids }, select: ['ID', 'IM', 'LAST_ACTIVITY_TIME'], order: { LAST_ACTIVITY_TIME: 'DESC' } },
-    auth,
-  );
-  const delChat = (Array.isArray(lista) ? lista : []).find((c) =>
-    (c.IM ?? []).some((im: any) => String(im?.VALUE ?? '').startsWith(`${CHAT_CARVER}${telefono}|`)),
-  );
-  return Number(delChat?.ID) || 0;
+  const r = await callCrm<BitrixDuplicateResult>('crm.duplicate.findbycomm', { type: 'PHONE', values: [`+${telefono}`] }, auth);
+  const conChat = async (metodo: string, ids: unknown, campoContacto: string) => {
+    if (!Array.isArray(ids) || !ids.length) return [];
+    const lista = await callCrm<any[]>(metodo, { filter: { '@ID': ids }, select: ['ID', 'IM', 'LAST_ACTIVITY_TIME', campoContacto] }, auth);
+    return (Array.isArray(lista) ? lista : [])
+      .filter((x) => (x.IM ?? []).some((im: any) => String(im?.VALUE ?? '').startsWith(`${CHAT_CARVER}${telefono}|`)))
+      .map((x) => ({ contacto: Number(x[campoContacto]) || 0, actividad: Date.parse(x.LAST_ACTIVITY_TIME) || 0 }))
+      .filter((x) => x.contacto);
+  };
+  const fichas = [...(await conChat('crm.contact.list', r?.CONTACT, 'ID')), ...(await conChat('crm.lead.list', r?.LEAD, 'CONTACT_ID'))];
+  return fichas.sort((a, b) => b.actividad - a.actividad)[0]?.contacto ?? 0;
 }
 
 const pausa = (ms: number) => new Promise((r) => setTimeout(r, ms));
