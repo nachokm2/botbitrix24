@@ -25,15 +25,21 @@ type Genero = 'femenino' | 'masculino' | 'sinEspecificar';
 export type DatosFormulario = { nombre?: string; correo?: string; programa?: string; genero?: Genero; edad?: number };
 export type Formulario = { id: string; telefono: string; respuestas: Record<string, unknown>; fecha: number; anuncio?: string };
 
+/** `programa`: el que se guarda cuando el formulario es de un solo programa y no lo pregunta. */
+type Conectado = { nombre: string; programa?: string };
+const MBA: Conectado = { nombre: 'WA - MBA', programa: 'Maestría en Administración de Empresas MBA' };
+
 /**
- * Formularios conectados, por su identificador en Meta (llega como "flow_id" con las respuestas). Al editar un
- * formulario en el anuncio, Meta crea otro con un identificador nuevo: hay que conectarlo también. Antes de
- * agregar uno, revisar que todas sus preguntas estén en PREGUNTAS.
+ * Formularios conectados, por su identificador en Meta ("flow_id" de las respuestas) o, como no siempre viene
+ * (prueba del 04-12-2026), por su anuncio. Al editar un formulario, Meta crea otro con un identificador nuevo:
+ * hay que conectarlo también. Sus preguntas tienen que estar en PREGUNTAS; si alguna falta, queda sin conectar.
  */
-export const FORMULARIOS_CONECTADOS: Record<string, string> = {
-  '1771282484360851': 'WA | Maestrías en Psicología, Salud Mental y Neurodivergencia',
-  '2087216688602895': 'WA - MBA', // no pregunta el programa
+export const FORMULARIOS_CONECTADOS: Record<string, Conectado> = {
+  '1771282484360851': { nombre: 'WA | Maestrías en Psicología, Salud Mental y Neurodivergencia' },
+  '2087216688602895': MBA,
+  'ad 120256720438440285': MBA,
 };
+const identificador = (f: Pick<Formulario, 'respuestas' | 'anuncio'>) => String(f.respuestas.flow_id || f.anuncio || 'sin identificador');
 
 /** Qué dato es cada pregunta. Meta suele quitar las letras con tilde del identificador ("Gnero"). */
 const PREGUNTAS: Record<string, Dato> = {
@@ -100,13 +106,15 @@ function programaDe(valor: string): string {
  * Los datos de las respuestas y el nombre del formulario, si está conectado. `preguntas` lleva solo etiquetas,
  * para poder registrarlas sin datos personales.
  */
-export function leerFormulario(respuestas: Record<string, unknown>): { datos: DatosFormulario; conectado?: string; preguntas: string[] } {
+export function leerFormulario(f: Pick<Formulario, 'respuestas' | 'anuncio'>): { datos: DatosFormulario; conectado?: string; preguntas: string[] } {
   const datos: DatosFormulario = {};
+  let todas = true;
   const preguntas: string[] = [];
-  for (const [clave, crudo] of Object.entries(respuestas)) {
+  for (const [clave, crudo] of Object.entries(f.respuestas)) {
     if (clave === 'flow_token' || clave === 'flow_id') continue;
     const valor = String((Array.isArray(crudo) ? crudo[0] : crudo) ?? '').replace(/\s+/g, ' ').trim();
     const dato = datoDe(clave, valor);
+    if (!dato) todas = false;
     preguntas.push(pregunta(clave) || dato || 'sin etiqueta');
     // La opción elegida, legible: "0_Maestría_en_Psicología" → "Maestría en Psicología".
     const opcion = valor.replace(/^\d+_/, '').replace(/_/g, ' ').trim();
@@ -117,7 +125,9 @@ export function leerFormulario(respuestas: Record<string, unknown>): { datos: Da
     else if (dato === 'genero') datos.genero = generoDe(opcion);
     else if (dato === 'edad') datos.edad = Number(/^[1-9]\d(?!\d)/.exec(valor)?.[0]) || undefined;
   }
-  return { datos, conectado: FORMULARIOS_CONECTADOS[String(respuestas.flow_id)], preguntas };
+  const formulario = todas ? FORMULARIOS_CONECTADOS[identificador(f)] : undefined;
+  if (formulario?.programa) datos.programa ??= formulario.programa;
+  return { datos, conectado: formulario?.nombre, preguntas };
 }
 
 /** "Ana María Pérez Soto" → nombre "Ana María", apellido "Pérez Soto". Con tres palabras, un solo nombre. */
@@ -219,7 +229,7 @@ function cambiarEspera(cambio: (lista: Formulario[]) => Formulario[]): Promise<v
 
 /** Un formulario sin conectar: queda en espera y se avisa, una vez por semana y por formulario. */
 async function avisarSinConectar(f: Formulario, preguntas: string[]): Promise<void> {
-  const id = String(f.respuestas.flow_id ?? 'sin identificador');
+  const id = identificador(f);
   void audit({ type: 'formulario_wa_sin_conectar', detail: { id, preguntas, anuncio: f.anuncio } });
   if (!(await once(`formulario_wa:aviso:${id}`, 7 * 86_400))) return;
   const texto =
@@ -233,7 +243,7 @@ async function avisarSinConectar(f: Formulario, preguntas: string[]): Promise<vo
 /** Un formulario recién llegado. Queda en espera hasta estar en Bitrix: ni un reinicio ni un fallo lo pierden. */
 export async function recibirFormulario(f: Formulario, esperas = ESPERAS_MS): Promise<void> {
   await cambiarEspera((lista) => [...lista, f]);
-  const { datos, conectado, preguntas } = leerFormulario(f.respuestas);
+  const { datos, conectado, preguntas } = leerFormulario(f);
   if (!conectado) return avisarSinConectar(f, preguntas);
   if (await guardar(f, datos, conectado, esperas)) await cambiarEspera((lista) => lista.filter((x) => x.id !== f.id));
 }
@@ -241,7 +251,7 @@ export async function recibirFormulario(f: Formulario, esperas = ESPERAS_MS): Pr
 /** Al arrancar: pasa a Bitrix lo que estaba en espera y ya tiene su formulario conectado. */
 export async function retomarFormularios(): Promise<void> {
   for (const f of (await getJson<Formulario[]>(EN_ESPERA)) ?? []) {
-    const { datos, conectado } = leerFormulario(f.respuestas);
+    const { datos, conectado } = leerFormulario(f);
     if (conectado && (await guardar(f, datos, conectado, [0]))) await cambiarEspera((lista) => lista.filter((x) => x.id !== f.id));
   }
 }

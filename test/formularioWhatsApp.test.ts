@@ -135,15 +135,15 @@ test('un reintento de Meta no escribe dos veces', async () => {
 });
 
 test('el programa se reconoce aunque Meta quite las letras con tilde', () => {
-  const programa = (v: string) => F.leerFormulario({ screen_0_Programa_de_inters_2: v }).datos.programa;
+  const programa = (v: string) => F.leerFormulario({ respuestas: { screen_0_Programa_de_inters_2: v } }).datos.programa;
   assert.equal(programa('2_Maestra_en_Psicologa'), 'Maestría en Psicología');
   assert.equal(programa('Maestría en Salud Mental'), 'Maestría en Salud Mental');
 });
 
 test('reconoce las opciones de género y la edad escrita con palabras', () => {
-  const genero = (v: string) => F.leerFormulario({ screen_0_Gnero_3: v }).datos.genero;
+  const genero = (v: string) => F.leerFormulario({ respuestas: { screen_0_Gnero_3: v } }).datos.genero;
   assert.deepEqual([genero('0_Femenino'), genero('1_Masculino'), genero('2_Prefiero_no_decirlo')], ['femenino', 'masculino', 'sinEspecificar']);
-  assert.equal(F.leerFormulario({ screen_0_Edad_3: '34 años' }).datos.edad, 34);
+  assert.equal(F.leerFormulario({ respuestas: { screen_0_Edad_3: '34 años' } }).datos.edad, 34);
 });
 
 test('si las fichas todavía no existen, reintenta; si nunca aparecen, queda en espera y pasa al reiniciar', async () => {
@@ -161,22 +161,27 @@ test('si las fichas todavía no existen, reintenta; si nunca aparecen, queda en 
 });
 
 test('un formulario sin conectar no escribe en Bitrix, avisa una vez y pasa al conectarlo', async () => {
-  const nuevo = { ...RESPUESTAS, flow_id: '555', screen_0_Pas_5: 'Colombia' };
+  const nuevo = { ...RESPUESTAS, flow_id: '555' };
   await procesarWebhook(webhook('wamid.9', nuevo), [0]);
   await procesarWebhook(webhook('wamid.10', nuevo), [0]);
   await F.retomarFormularios();
   assert.equal(llamadas.length, 0);
   assert.equal(avisos.length, 1);
-  assert.match(avisos[0].params.MESSAGE, /\(555\)\. Pregunta: nombre, correo, Programa de inters, Gnero, Edad, Pas\./);
-  F.FORMULARIOS_CONECTADOS['555'] = 'Nuevo';
+  assert.match(avisos[0].params.MESSAGE, /\(555\)\. Pregunta: nombre, correo, Programa de inters, Gnero, Edad\./);
+  F.FORMULARIOS_CONECTADOS['555'] = { nombre: 'Nuevo' };
   await F.retomarFormularios();
   assert.equal(actualizaciones().length, 2);
 });
 
-test('el formulario de «WA - MBA», que no pregunta el programa, guarda los demás datos y no toca el programa', async () => {
-  await procesarWebhook(webhook('wamid.4', { screen_0__0: 'Luis Rojas', screen_0__1: 'luis@correo.com', screen_0_Gnero_2: '0_Másculino', screen_0_Edad_3: '40', flow_id: 2087216688602895 }), [0]);
-  const f = actualizaciones()[0].fields;
-  assert.deepEqual([f.NAME, f.LAST_NAME, f.UF_CRM_CONTACT_1720650412576, 'UF_CRM_64C92DE4B1334' in f], ['Luis', 'Rojas', '18395', false]);
+test('«WA - MBA» se reconoce por su anuncio cuando Meta no manda el identificador, y guarda su programa', () => {
+  const respuestas = { screen_0__0: 'Luis Rojas', screen_0__1: 'luis@correo.com', screen_0_Gnero_2: '0_Másculino', screen_0_Edad_3: '40' };
+  const esperado = { nombre: 'Luis Rojas', correo: 'luis@correo.com', genero: 'masculino', edad: 40, programa: 'Maestría en Administración de Empresas MBA' };
+  const porAnuncio = F.leerFormulario({ respuestas, anuncio: 'ad 120256720438440285' });
+  assert.deepEqual([porAnuncio.conectado, porAnuncio.datos], ['WA - MBA', esperado]);
+  assert.deepEqual(F.leerFormulario({ respuestas: { ...respuestas, flow_id: 2087216688602895 } }).datos, esperado);
+  assert.equal(F.leerFormulario({ respuestas }).conectado, undefined);
+  // Mismo anuncio con el formulario editado: una pregunta nueva no se pierde en silencio.
+  assert.equal(F.leerFormulario({ respuestas: { ...respuestas, screen_0_Pas_4: 'Colombia' }, anuncio: 'ad 120256720438440285' }).conectado, undefined);
 });
 
 test('ignora los mensajes normales', () => {
