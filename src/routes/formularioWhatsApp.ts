@@ -1,7 +1,6 @@
 import type { Request, Response } from 'express';
-import { guardarFormulario } from '../crm/formularioWhatsApp';
+import { recibirFormulario, type Formulario } from '../crm/formularioWhatsApp';
 import { log } from '../log';
-import { EMPTY_AUTH, getState } from '../store';
 import { once } from '../store/kv';
 
 /**
@@ -15,9 +14,9 @@ export async function formularioWhatsAppWebhook(req: Request, res: Response) {
 }
 
 /** Las respuestas de formularios que trae un webhook. Pura. */
-export function formulariosDelWebhook(body: any): Array<{ id: string; telefono: string; respuestas: Record<string, unknown> }> {
+export function formulariosDelWebhook(body: any): Formulario[] {
   if (body?.object !== 'whatsapp_business_account') return [];
-  const out: Array<{ id: string; telefono: string; respuestas: Record<string, unknown> }> = [];
+  const out: Formulario[] = [];
   for (const entry of body.entry ?? []) {
     for (const cambio of entry?.changes ?? []) {
       for (const m of cambio?.value?.messages ?? []) {
@@ -26,7 +25,11 @@ export function formulariosDelWebhook(body: any): Array<{ id: string; telefono: 
         const telefono = String(m.from ?? '').replace(/\D/g, '');
         try {
           const respuestas = JSON.parse(json);
-          if (telefono && respuestas && typeof respuestas === 'object') out.push({ id: String(m.id), telefono, respuestas });
+          if (telefono && respuestas && typeof respuestas === 'object') {
+            // De qué anuncio o publicación vino, cuando Meta lo informa: "ad 1202…", "post 1222…".
+            const anuncio = m.referral ? `${m.referral.source_type} ${m.referral.source_id}` : undefined;
+            out.push({ id: String(m.id), telefono, respuestas, fecha: Number(m.timestamp) * 1000 || Date.now(), anuncio });
+          }
           // Quien usa nombre de usuario en WhatsApp puede llegar sin teléfono: no hay con qué buscarlo.
           else log.warn('formulario de WhatsApp: respuesta sin teléfono o vacía', { id: m.id });
         } catch {
@@ -41,7 +44,6 @@ export function formulariosDelWebhook(body: any): Array<{ id: string; telefono: 
 export async function procesarWebhook(body: any, esperas?: number[]): Promise<void> {
   for (const f of formulariosDelWebhook(body)) {
     if (!(await once(`formulario_wa:${f.id}`, 7 * 86400))) continue; // Meta reintenta hasta 7 días
-    const auth = (await getState()).auth ?? EMPTY_AUTH;
-    await guardarFormulario(f.telefono, f.respuestas, auth, esperas);
+    await recibirFormulario(f, esperas);
   }
 }

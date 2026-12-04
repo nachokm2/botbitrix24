@@ -1,81 +1,123 @@
-import { callCrm } from '../bitrix/client';
+import { callBitrix, callCrm } from '../bitrix/client';
 import type { BitrixDuplicateResult } from '../bitrix/types';
 import { programasBase } from '../core/ajustesProgramas';
 import { log } from '../log';
 import { audit } from '../obs/audit';
-import type { Auth } from '../store';
+import { EMPTY_AUTH, getState, type Auth } from '../store';
+import { getJson, getJsonOrThrow, once, setJson } from '../store/kv';
 import { mergeMultifield } from './crmWrite';
 
 /**
- * Formulario de WhatsApp de los anuncios de Carver → campos del CONTACTO en Bitrix.
+ * Formularios de WhatsApp de los anuncios de Carver → campos del CONTACTO y del PROSPECTO en Bitrix.
  *
  * Pedido del usuario del 03-12-2026, por el anuncio «WA | Maestrías en Psicología, Salud Mental y
  * Neurodivergencia»: la persona llena un formulario dentro de WhatsApp y a Bitrix solo llegaba el chat.
  * ChatApp recibe las respuestas, pero las entrega como la imagen del anuncio con el texto vacío, así que
  * se leen directo de Meta (routes/formularioWhatsApp.ts).
+ *
+ * Solo se escriben los formularios CONECTADOS a mano acá (pedido del 04-12-2026: que un anuncio nuevo con
+ * otras preguntas no llene mal las fichas). Los demás quedan en espera y se avisa; al conectarlos y
+ * desplegar, lo que estaba en espera pasa a Bitrix.
  */
 
-/** Campos del contacto: programa y género los indicó el usuario; «Edad» es el campo numérico del mismo grupo. */
-export const UF_PROGRAMA_CONTACTO = 'UF_CRM_64C92DE4B1334';
-export const UF_GENERO_CONTACTO = 'UF_CRM_CONTACT_1720650412576';
-export const UF_EDAD_CONTACTO = 'UF_CRM_CONTACT_1720649861044';
-/** Opciones de la lista «Genero» del contacto. */
-const GENEROS = { femenino: '18397', masculino: '18395', sinEspecificar: '18399' };
+type Dato = 'nombre' | 'correo' | 'programa' | 'genero' | 'edad';
+type Genero = 'femenino' | 'masculino' | 'sinEspecificar';
+export type DatosFormulario = { nombre?: string; correo?: string; programa?: string; genero?: Genero; edad?: number };
+export type Formulario = { id: string; telefono: string; respuestas: Record<string, unknown>; fecha: number; anuncio?: string };
 
-/** El chat de WhatsApp de Carver en el contacto: "imol|<conector>|<línea>|<teléfono>|<usuario>". */
+/**
+ * Formularios conectados, por su identificador en Meta (llega como "flow_id" con las respuestas). Al editar un
+ * formulario en el anuncio, Meta crea otro con un identificador nuevo: hay que conectarlo también. Antes de
+ * agregar uno, revisar que todas sus preguntas estén en PREGUNTAS.
+ */
+export const FORMULARIOS_CONECTADOS: Record<string, string> = {
+  '1771282484360851': 'WA | Maestrías en Psicología, Salud Mental y Neurodivergencia',
+  '2087216688602895': 'WA - MBA', // no pregunta el programa
+};
+
+/** Qué dato es cada pregunta. Meta suele quitar las letras con tilde del identificador ("Gnero"). */
+const PREGUNTAS: Record<string, Dato> = {
+  programadeinteres: 'programa',
+  programadeinters: 'programa',
+  genero: 'genero',
+  gnero: 'genero',
+  edad: 'edad',
+};
+
+/** Dónde va cada dato. Los del contacto los indicó el usuario, salvo «Edad»; el prospecto no tiene edad, solo rango. */
+const CAMPOS = {
+  contact: {
+    programa: 'UF_CRM_64C92DE4B1334',
+    genero: 'UF_CRM_CONTACT_1720650412576',
+    generos: { femenino: '18397', masculino: '18395', sinEspecificar: '18399' },
+    edad: 'UF_CRM_CONTACT_1720649861044',
+    valorEdad: (n: number): number | string => n,
+  },
+  lead: {
+    programa: 'UF_CRM_LEAD_1685750463854',
+    genero: 'UF_CRM_1785272833',
+    generos: { femenino: '38265', masculino: '38267', sinEspecificar: '38269' },
+    edad: 'UF_CRM_LEAD_1744147612426',
+    valorEdad: (n: number): number | string => (n <= 25 ? '26583' : n <= 35 ? '26585' : n <= 45 ? '26587' : '26589'),
+  },
+};
+
+/** El chat de WhatsApp de Carver en la ficha: "imol|<conector>|<línea>|<teléfono>|<usuario>". */
 const CHAT_CARVER = 'imol|ank_chats_app24_ca_whats_app|31|';
-
-export type DatosFormulario = { nombre?: string; correo?: string; programa?: string; genero?: string; edad?: number };
+/** A quién se avisa de un formulario sin conectar: el usuario que los conecta. */
+const AVISAR_A = 4173;
+const DIA_MS = 86_400_000;
 
 const sinTildes = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const letras = (s: string) => sinTildes(s).replace(/[^a-z]/g, '');
 /** Las letras sin las que llevan tilde: "Maestría" → "maestra". Meta arma a veces así los identificadores. */
 const letrasSinAcentuadas = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '');
 
-/** La opción elegida, legible: "0_Maestría_en_Psicología" → "Maestría en Psicología". */
-const opcion = (v: string) => v.replace(/^\d+_/, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+/** "screen_0_Programa_de_inters_2" → "Programa de inters". El nombre y el correo vienen sin etiqueta: "screen_0__0" → "". */
+const pregunta = (clave: string) => clave.replace(/^screen_\d+_/, '').replace(/_?\d+$/, '').replace(/_/g, ' ').trim();
 
-/** El programa con el nombre del catálogo, si la respuesta es uno. */
-function programaDelCatalogo(valor: string): string | undefined {
-  const v = letras(valor);
-  if (!v) return undefined;
-  return programasBase().find((p) => letras(p.nombre) === v || letrasSinAcentuadas(p.nombre) === v)?.nombre;
+function datoDe(clave: string, valor: string): Dato | undefined {
+  const p = pregunta(clave);
+  if (p) return PREGUNTAS[letras(p)];
+  if (/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(valor)) return 'correo';
+  return /\d/.test(valor) ? undefined : 'nombre'; // con números sería un teléfono u otra cosa, no el nombre
 }
 
-function generoDe(valor: string): string | undefined {
+function generoDe(valor: string): Genero | undefined {
   const v = letras(valor);
-  if (/^(femenino|mujer)$/.test(v)) return GENEROS.femenino;
-  if (/^(masculino|hombre)$/.test(v)) return GENEROS.masculino;
-  if (/^(prefiero|otro)/.test(v)) return GENEROS.sinEspecificar;
-  return undefined;
+  if (/^(femenino|mujer)$/.test(v)) return 'femenino';
+  if (/^(masculino|hombre)$/.test(v)) return 'masculino';
+  return /^(prefiero|otro)/.test(v) ? 'sinEspecificar' : undefined;
+}
+
+/** El programa con el nombre del catálogo, o la respuesta tal cual si no está en él. */
+function programaDe(valor: string): string {
+  const v = letras(valor);
+  return programasBase().find((p) => letras(p.nombre) === v || letrasSinAcentuadas(p.nombre) === v)?.nombre ?? valor;
 }
 
 /**
- * Los datos de las respuestas del formulario. Los nombres de los campos los genera Meta al crear el anuncio
- * ("screen_0_Programa_de_inters_2") y el del nombre viene sin etiqueta ("screen_0__0", definición leída de
- * Meta el 03-12-2026), así que cada respuesta se reconoce por su contenido y, si no alcanza, por su campo.
- * `sinReconocer` lleva solo etiquetas, para poder registrarlas sin datos personales.
+ * Los datos de las respuestas y el nombre del formulario, si está conectado. `preguntas` lleva solo etiquetas,
+ * para poder registrarlas sin datos personales.
  */
-export function leerFormulario(respuestas: Record<string, unknown>): { datos: DatosFormulario; sinReconocer: string[] } {
+export function leerFormulario(respuestas: Record<string, unknown>): { datos: DatosFormulario; conectado?: string; preguntas: string[] } {
   const datos: DatosFormulario = {};
-  const resto: Array<[string, string]> = [];
+  const preguntas: string[] = [];
   for (const [clave, crudo] of Object.entries(respuestas)) {
-    if (clave === 'flow_token') continue;
-    const valor = String((Array.isArray(crudo) ? crudo[0] : crudo) ?? '').trim();
+    if (clave === 'flow_token' || clave === 'flow_id') continue;
+    const valor = String((Array.isArray(crudo) ? crudo[0] : crudo) ?? '').replace(/\s+/g, ' ').trim();
+    const dato = datoDe(clave, valor);
+    preguntas.push(pregunta(clave) || dato || 'sin etiqueta');
+    // La opción elegida, legible: "0_Maestría_en_Psicología" → "Maestría en Psicología".
+    const opcion = valor.replace(/^\d+_/, '').replace(/_/g, ' ').trim();
     if (!valor) continue;
-    const texto = opcion(valor);
-    const etiqueta = letras(clave);
-    const programa = programaDelCatalogo(texto);
-    const genero = generoDe(texto);
-    if (/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(valor)) datos.correo = valor.toLowerCase();
-    else if (/nombre|fullname/.test(etiqueta) || /^screen_\d+__\d+$/.test(clave)) datos.nombre = valor.replace(/\s+/g, ' ');
-    else if (programa) datos.programa = programa;
-    else if (genero) datos.genero = genero;
-    else if (/edad/.test(etiqueta) && /^[1-9]\d$/.test(valor)) datos.edad = Number(valor);
-    else if (/programa|carrera|maestr/.test(etiqueta)) datos.programa = texto;
-    else resto.push([clave, valor]);
+    if (dato === 'nombre') datos.nombre = valor;
+    else if (dato === 'correo') datos.correo = valor.toLowerCase();
+    else if (dato === 'programa') datos.programa = programaDe(opcion);
+    else if (dato === 'genero') datos.genero = generoDe(opcion);
+    else if (dato === 'edad') datos.edad = Number(/^[1-9]\d(?!\d)/.exec(valor)?.[0]) || undefined;
   }
-  return { datos, sinReconocer: resto.map(([clave]) => clave) };
+  return { datos, conectado: FORMULARIOS_CONECTADOS[String(respuestas.flow_id)], preguntas };
 }
 
 /** "Ana María Pérez Soto" → nombre "Ana María", apellido "Pérez Soto". Con tres palabras, un solo nombre. */
@@ -86,70 +128,120 @@ export function separarNombre(completo: string): { nombre: string; apellido: str
 }
 
 /**
- * El contacto del chat. Un mismo teléfono puede estar en varios (en la prueba del 03-12-2026, en once): se
- * toma el de la ficha que tiene el chat de WhatsApp de Carver y la actividad más reciente, que es la de este
- * mensaje. Esa ficha puede ser un lead con su contacto aparte, y el contacto no tener el chat (caso del
- * 04-12-2026: el primer formulario real no se guardó por buscar solo en contactos).
+ * El contacto y el prospecto del chat. Un mismo teléfono puede estar en varios contactos (en la prueba del
+ * 03-12-2026, en once): se toma el de la ficha que tiene el chat de WhatsApp de Carver y la actividad más
+ * reciente, que es la de este mensaje. Esa ficha puede ser un prospecto con su contacto aparte, y el contacto
+ * no tener el chat (caso del 04-12-2026: el primer formulario real no se guardó por buscar solo en contactos).
+ * El prospecto solo cuenta si está abierto o se creó con este mismo mensaje (a los nuevos, Bitrix los convierte
+ * en el acto): a uno cerrado hace meses no se le cambia el programa por el que llegó.
  */
-export async function contactoDelChat(telefono: string, auth: Auth): Promise<number> {
+export async function fichasDelChat(telefono: string, fecha: number, auth: Auth): Promise<{ contacto: number; lead: number }> {
   const r = await callCrm<BitrixDuplicateResult>('crm.duplicate.findbycomm', { type: 'PHONE', values: [`+${telefono}`] }, auth);
-  const conChat = async (metodo: string, ids: unknown, campoContacto: string) => {
+  const conChat = async (metodo: string, ids: unknown, campos: string[]) => {
     if (!Array.isArray(ids) || !ids.length) return [];
-    const lista = await callCrm<any[]>(metodo, { filter: { '@ID': ids }, select: ['ID', 'IM', 'LAST_ACTIVITY_TIME', campoContacto] }, auth);
-    return (Array.isArray(lista) ? lista : [])
-      .filter((x) => (x.IM ?? []).some((im: any) => String(im?.VALUE ?? '').startsWith(`${CHAT_CARVER}${telefono}|`)))
-      .map((x) => ({ contacto: Number(x[campoContacto]) || 0, actividad: Date.parse(x.LAST_ACTIVITY_TIME) || 0 }))
-      .filter((x) => x.contacto);
+    const lista = await callCrm<any[]>(metodo, { filter: { '@ID': ids }, select: ['ID', 'IM', 'LAST_ACTIVITY_TIME', ...campos] }, auth);
+    return (Array.isArray(lista) ? lista : []).filter((x) =>
+      (x.IM ?? []).some((im: any) => String(im?.VALUE ?? '').startsWith(`${CHAT_CARVER}${telefono}|`)),
+    );
   };
-  const fichas = [...(await conChat('crm.contact.list', r?.CONTACT, 'ID')), ...(await conChat('crm.lead.list', r?.LEAD, 'CONTACT_ID'))];
-  return fichas.sort((a, b) => b.actividad - a.actividad)[0]?.contacto ?? 0;
+  const reciente = (a: any, b: any) => (Date.parse(b.LAST_ACTIVITY_TIME) || 0) - (Date.parse(a.LAST_ACTIVITY_TIME) || 0);
+  const contactos = await conChat('crm.contact.list', r?.CONTACT, []);
+  const leads = (await conChat('crm.lead.list', r?.LEAD, ['CONTACT_ID', 'STATUS_SEMANTIC_ID', 'DATE_CREATE'])).sort(reciente);
+  const ficha = [...contactos.map((x) => ({ ...x, CONTACT_ID: x.ID })), ...leads].sort(reciente).find((x) => Number(x.CONTACT_ID));
+  const contacto = Number(ficha?.CONTACT_ID) || 0;
+  const lead = leads.find(
+    (x) => (Number(x.CONTACT_ID) || 0) === contacto && (x.STATUS_SEMANTIC_ID === 'P' || Date.parse(x.DATE_CREATE) > fecha - DIA_MS),
+  );
+  return { contacto, lead: Number(lead?.ID) || 0 };
+}
+
+async function escribir(tipo: 'contact' | 'lead', id: number, datos: DatosFormulario, auth: Auth): Promise<void> {
+  const c = CAMPOS[tipo];
+  const fields: Record<string, unknown> = {};
+  if (datos.programa) fields[c.programa] = datos.programa;
+  if (datos.genero) fields[c.genero] = c.generos[datos.genero];
+  if (datos.edad) fields[c.edad] = c.valorEdad(datos.edad);
+  if (datos.nombre) {
+    const { nombre, apellido } = separarNombre(datos.nombre);
+    fields.NAME = nombre;
+    if (apellido) fields.LAST_NAME = apellido;
+  }
+  if (datos.correo) {
+    const actual = await callCrm<any>(`crm.${tipo}.get`, { id }, auth);
+    fields.EMAIL = mergeMultifield(actual?.EMAIL, datos.correo, 'WORK');
+  }
+  await callCrm(`crm.${tipo}.update`, { id, fields }, auth);
 }
 
 const pausa = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** Bitrix recibe el chat por ChatApp y tarda en crear o enlazar el contacto: se le da tiempo. */
+/** Bitrix recibe el chat por ChatApp y tarda en crear o enlazar las fichas: se le da tiempo. */
 const ESPERAS_MS = [10_000, 60_000, 300_000];
 
-/** Escribe las respuestas en el contacto del chat. Nunca lanza: lo que falle queda en la auditoría. */
-export async function guardarFormulario(
-  telefono: string,
-  respuestas: Record<string, unknown>,
-  auth: Auth,
-  esperas: number[] = ESPERAS_MS,
-): Promise<'actualizado' | 'ignorado' | 'sin_contacto' | 'error'> {
-  const { datos, sinReconocer } = leerFormulario(respuestas);
-  if (sinReconocer.length) log.warn('formulario de WhatsApp: campos sin mapear', { campos: sinReconocer });
-  // Sin programa ni correo no es un formulario de admisión («WA - MBA» no pregunta el programa, pero sí el correo).
-  if (!datos.programa && !datos.correo) {
-    void audit({ type: 'formulario_wa_ignorado', detail: { campos: Object.keys(respuestas) } });
-    return 'ignorado';
-  }
+/** Escribe las respuestas en el contacto y el prospecto del chat. Nunca lanza: lo que falle queda en la auditoría. */
+async function guardar(f: Formulario, datos: DatosFormulario, formulario: string, esperas: number[]): Promise<boolean> {
   let error = '';
   for (const ms of esperas) {
     await pausa(ms);
     try {
-      const id = await contactoDelChat(telefono, auth);
-      if (!id) continue;
-      const fields: Record<string, unknown> = {};
-      if (datos.programa) fields[UF_PROGRAMA_CONTACTO] = datos.programa;
-      if (datos.genero) fields[UF_GENERO_CONTACTO] = datos.genero;
-      if (datos.edad) fields[UF_EDAD_CONTACTO] = datos.edad;
-      if (datos.nombre) {
-        const { nombre, apellido } = separarNombre(datos.nombre);
-        fields.NAME = nombre;
-        if (apellido) fields.LAST_NAME = apellido;
-      }
-      if (datos.correo) {
-        const actual = await callCrm<any>('crm.contact.get', { id }, auth);
-        fields.EMAIL = mergeMultifield(actual?.EMAIL, datos.correo, 'WORK');
-      }
-      await callCrm('crm.contact.update', { id, fields }, auth);
-      void audit({ type: 'formulario_wa_guardado', crmEntity: `contact#${id}`, detail: { campos: Object.keys(fields), programa: datos.programa } });
-      return 'actualizado';
+      const auth = (await getState()).auth ?? EMPTY_AUTH;
+      const { contacto, lead } = await fichasDelChat(f.telefono, f.fecha, auth);
+      if (!contacto && !lead) continue;
+      if (contacto) await escribir('contact', contacto, datos, auth);
+      if (lead) await escribir('lead', lead, datos, auth);
+      void audit({
+        type: 'formulario_wa_guardado',
+        crmEntity: contacto ? `contact#${contacto}` : `lead#${lead}`,
+        detail: { formulario, lead, datos: Object.keys(datos), programa: datos.programa, anuncio: f.anuncio },
+      });
+      return true;
     } catch (e) {
       error = String(e);
       log.warn('formulario de WhatsApp: no se pudo guardar; se reintenta', { err: error });
     }
   }
-  void audit({ type: 'formulario_wa_sin_guardar', detail: { motivo: error || 'sin_contacto', programa: datos.programa } });
-  return error ? 'error' : 'sin_contacto';
+  void audit({ type: 'formulario_wa_sin_guardar', detail: { motivo: error || 'sin_ficha', formulario, anuncio: f.anuncio } });
+  return false;
+}
+
+const EN_ESPERA = 'formulario_wa:en_espera';
+const MAX_ESPERA_MS = 90 * DIA_MS;
+let turno: Promise<void> = Promise.resolve();
+/** Cambia la lista en espera de a uno por vez: dos formularios simultáneos no se pisan. */
+function cambiarEspera(cambio: (lista: Formulario[]) => Formulario[]): Promise<void> {
+  turno = turno
+    .then(async () => {
+      const lista = cambio((await getJsonOrThrow<Formulario[]>(EN_ESPERA)) ?? []);
+      await setJson(EN_ESPERA, lista.filter((f) => f.fecha > Date.now() - MAX_ESPERA_MS), MAX_ESPERA_MS / 1000);
+    })
+    .catch((e) => log.error('formulario de WhatsApp: no se pudo actualizar la lista en espera', { err: String(e) }));
+  return turno;
+}
+
+/** Un formulario sin conectar: queda en espera y se avisa, una vez por semana y por formulario. */
+async function avisarSinConectar(f: Formulario, preguntas: string[]): Promise<void> {
+  const id = String(f.respuestas.flow_id ?? 'sin identificador');
+  void audit({ type: 'formulario_wa_sin_conectar', detail: { id, preguntas, anuncio: f.anuncio } });
+  if (!(await once(`formulario_wa:aviso:${id}`, 7 * 86_400))) return;
+  const texto =
+    `Llegó un formulario de WhatsApp de Carver que no está conectado a Bitrix (${id}). Pregunta: ${preguntas.join(', ')}. ` +
+    'Las respuestas quedaron guardadas y pasarán a Bitrix cuando se conecte.';
+  await callBitrix('im.notify.personal.add', { USER_ID: AVISAR_A, MESSAGE: texto }, (await getState()).auth ?? EMPTY_AUTH).catch((e) =>
+    log.warn('formulario de WhatsApp: no se pudo avisar', { err: String(e) }),
+  );
+}
+
+/** Un formulario recién llegado. Queda en espera hasta estar en Bitrix: ni un reinicio ni un fallo lo pierden. */
+export async function recibirFormulario(f: Formulario, esperas = ESPERAS_MS): Promise<void> {
+  await cambiarEspera((lista) => [...lista, f]);
+  const { datos, conectado, preguntas } = leerFormulario(f.respuestas);
+  if (!conectado) return avisarSinConectar(f, preguntas);
+  if (await guardar(f, datos, conectado, esperas)) await cambiarEspera((lista) => lista.filter((x) => x.id !== f.id));
+}
+
+/** Al arrancar: pasa a Bitrix lo que estaba en espera y ya tiene su formulario conectado. */
+export async function retomarFormularios(): Promise<void> {
+  for (const f of (await getJson<Formulario[]>(EN_ESPERA)) ?? []) {
+    const { datos, conectado } = leerFormulario(f.respuestas);
+    if (conectado && (await guardar(f, datos, conectado, [0]))) await cambiarEspera((lista) => lista.filter((x) => x.id !== f.id));
+  }
 }

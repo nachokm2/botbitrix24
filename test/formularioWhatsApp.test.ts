@@ -1,13 +1,14 @@
 import { test, mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-// Formulario de WhatsApp de los anuncios de Carver → contacto (crm/formularioWhatsApp.ts), 03-12-2026.
+// Formularios de WhatsApp de los anuncios de Carver → contacto y prospecto (crm/formularioWhatsApp.ts), 03-12-2026.
 process.env.MARCA = 'carver';
 process.env.NODE_ENV = 'test';
 process.env.REDIS_URL = '';
 process.env.DATABASE_URL = '';
 
 const llamadas: Array<{ method: string; params: any }> = [];
+const avisos: Array<{ method: string; params: any }> = [];
 let respuestas: Record<string, (p: any) => any> = {};
 const responder = async (method: string, params: any) => {
   llamadas.push({ method, params });
@@ -18,7 +19,7 @@ const responder = async (method: string, params: any) => {
 mock.module('../src/bitrix/client.ts', {
   namedExports: {
     callCrm: responder,
-    callBitrix: async () => ({}),
+    callBitrix: async (method: string, params: any) => void avisos.push({ method, params }),
     callBitrixEnvelope: async () => ({ result: {} }),
     callCrmEnvelope: async () => ({ result: [] }),
     callWebhook: async () => ({}),
@@ -33,6 +34,7 @@ const { procesarWebhook, formulariosDelWebhook } = await import('../src/routes/f
 const TEL = '56900000001';
 const im = (linea: number) => [{ VALUE: `imol|ank_chats_app24_ca_whats_app|${linea}|${TEL}|77` }];
 // Los campos y opciones reales del formulario del anuncio (Meta, flow 1771282484360851).
+const lead = (x: object) => ({ ID: '7', IM: im(31), CONTACT_ID: '40', STATUS_SEMANTIC_ID: 'S', DATE_CREATE: '2026-01-01T10:00:00+03:00', LAST_ACTIVITY_TIME: '2026-12-04T15:38:28+03:00', ...x });
 const RESPUESTAS = {
   screen_0__0: 'Ana María Pérez Soto',
   screen_0__1: 'Ana@Correo.com',
@@ -40,6 +42,7 @@ const RESPUESTAS = {
   screen_0_Gnero_3: '1_Femenino',
   screen_0_Edad_4: '34',
   flow_token: 'unused',
+  flow_id: '1771282484360851',
 };
 const webhook = (id: string, r: unknown = RESPUESTAS) => ({
   object: 'whatsapp_business_account',
@@ -47,11 +50,12 @@ const webhook = (id: string, r: unknown = RESPUESTAS) => ({
     { id, from: TEL, type: 'interactive', interactive: { type: 'nfm_reply', nfm_reply: { name: 'flow', body: 'Sent', response_json: JSON.stringify(r) } } },
   ] } }] }],
 });
-const actualizaciones = () => llamadas.filter((l) => l.method === 'crm.contact.update').map((l) => l.params);
+const actualizaciones = (tipo = 'contact') => llamadas.filter((l) => l.method === `crm.${tipo}.update`).map((l) => l.params);
 
 beforeEach(() => {
   llamadas.length = 0;
   auditorias.length = 0;
+  avisos.length = 0;
   respuestas = {
     'crm.duplicate.findbycomm': () => ({ CONTACT: [10, 20, 30] }),
     // El 10 es de otra línea; de los otros dos, el 20 es el de la actividad más reciente.
@@ -62,6 +66,8 @@ beforeEach(() => {
     ],
     'crm.contact.get': () => ({ EMAIL: [{ ID: '5', VALUE: 'vieja@correo.com', VALUE_TYPE: 'WORK' }] }),
     'crm.contact.update': () => true,
+    'crm.lead.get': () => ({}),
+    'crm.lead.update': () => true,
   };
 });
 
@@ -80,13 +86,46 @@ test('guarda programa, género, edad, nombre y correo en el contacto del chat de
   }]);
 });
 
-test('si el chat está en un lead, se actualiza el contacto de ese lead', async () => {
+test('si el chat está en un prospecto abierto, se actualizan el prospecto y su contacto', async () => {
   // Primer formulario real (04-12-2026): ningún contacto tenía el chat de Carver; lo tenía el lead.
   respuestas['crm.duplicate.findbycomm'] = () => ({ CONTACT: [10, 40], LEAD: [7] });
   respuestas['crm.contact.list'] = () => [{ ID: '10', IM: im(17) }, { ID: '40', IM: [] }];
-  respuestas['crm.lead.list'] = () => [{ ID: '7', IM: im(31), CONTACT_ID: '40', LAST_ACTIVITY_TIME: '2026-12-04T15:38:28+03:00' }];
+  respuestas['crm.lead.list'] = () => [lead({ STATUS_SEMANTIC_ID: 'P' })];
   await procesarWebhook(webhook('wamid.5'), [0]);
   assert.equal(actualizaciones()[0].id, 40);
+  assert.deepEqual(actualizaciones('lead'), [{
+    id: 7,
+    fields: {
+      UF_CRM_LEAD_1685750463854: 'Maestría en Neurodivergencia',
+      UF_CRM_1785272833: '38265',
+      UF_CRM_LEAD_1744147612426: '26585', // 34 años → «25-35»
+      NAME: 'Ana María',
+      LAST_NAME: 'Pérez Soto',
+      EMAIL: [{ VALUE: 'ana@correo.com', VALUE_TYPE: 'WORK' }],
+    },
+  }]);
+});
+
+test('el prospecto recién convertido se actualiza; el cerrado hace meses o el de otro contacto, no', async () => {
+  respuestas['crm.duplicate.findbycomm'] = () => ({ CONTACT: [40], LEAD: [7] });
+  respuestas['crm.contact.list'] = () => [{ ID: '40', IM: im(31), LAST_ACTIVITY_TIME: '2026-12-04T16:00:00+03:00' }];
+  let n = 0;
+  const actualizados = async (x: object) => {
+    llamadas.length = 0;
+    respuestas['crm.lead.list'] = () => [lead(x)];
+    await procesarWebhook(webhook(`wamid.lead${++n}`), [0]);
+    return actualizaciones('lead').length;
+  };
+  assert.equal(await actualizados({ DATE_CREATE: new Date().toISOString() }), 1);
+  assert.equal(await actualizados({ DATE_CREATE: '2026-03-01T10:00:00+03:00' }), 0);
+  assert.equal(await actualizados({ STATUS_SEMANTIC_ID: 'P', CONTACT_ID: '99' }), 0);
+});
+
+test('un prospecto sin contacto también recibe los datos', async () => {
+  respuestas['crm.duplicate.findbycomm'] = () => ({ LEAD: [7] });
+  respuestas['crm.lead.list'] = () => [lead({ STATUS_SEMANTIC_ID: 'P', CONTACT_ID: null })];
+  await procesarWebhook(webhook('wamid.6'), [0]);
+  assert.deepEqual([actualizaciones().length, actualizaciones('lead').length], [0, 1]);
 });
 
 test('un reintento de Meta no escribe dos veces', async () => {
@@ -96,33 +135,50 @@ test('un reintento de Meta no escribe dos veces', async () => {
 });
 
 test('el programa se reconoce aunque Meta quite las letras con tilde', () => {
-  const programa = (v: string) => F.leerFormulario({ TextInput_x: v }).datos.programa;
+  const programa = (v: string) => F.leerFormulario({ screen_0_Programa_de_inters_2: v }).datos.programa;
   assert.equal(programa('2_Maestra_en_Psicologa'), 'Maestría en Psicología');
   assert.equal(programa('Maestría en Salud Mental'), 'Maestría en Salud Mental');
 });
 
-test('las opciones de género van a su valor de la lista de Bitrix', () => {
-  const genero = (v: string) => F.leerFormulario({ g: v }).datos.genero;
-  assert.deepEqual([genero('0_Femenino'), genero('1_Masculino'), genero('2_Prefiero_no_decirlo')], ['18397', '18395', '18399']);
+test('reconoce las opciones de género y la edad escrita con palabras', () => {
+  const genero = (v: string) => F.leerFormulario({ screen_0_Gnero_3: v }).datos.genero;
+  assert.deepEqual([genero('0_Femenino'), genero('1_Masculino'), genero('2_Prefiero_no_decirlo')], ['femenino', 'masculino', 'sinEspecificar']);
+  assert.equal(F.leerFormulario({ screen_0_Edad_3: '34 años' }).datos.edad, 34);
 });
 
-test('si el contacto todavía no existe, espera y reintenta; si nunca aparece, queda en la auditoría', async () => {
+test('si las fichas todavía no existen, reintenta; si nunca aparecen, queda en espera y pasa al reiniciar', async () => {
   let n = 0;
   respuestas['crm.duplicate.findbycomm'] = () => (++n === 1 ? [] : { CONTACT: [20] });
-  assert.equal(await F.guardarFormulario(TEL, RESPUESTAS, {} as any, [0, 0]), 'actualizado');
+  await procesarWebhook(webhook('wamid.7'), [0, 0]);
+  assert.equal(actualizaciones().length, 1);
   respuestas['crm.duplicate.findbycomm'] = () => [];
-  assert.equal(await F.guardarFormulario(TEL, RESPUESTAS, {} as any, [0, 0]), 'sin_contacto');
+  await procesarWebhook(webhook('wamid.8'), [0, 0]);
   assert.equal(auditorias.at(-1).type, 'formulario_wa_sin_guardar');
+  respuestas['crm.duplicate.findbycomm'] = () => ({ CONTACT: [20] });
+  await F.retomarFormularios();
+  await F.retomarFormularios(); // ya no queda nada en espera
+  assert.equal(actualizaciones().length, 2);
+});
+
+test('un formulario sin conectar no escribe en Bitrix, avisa una vez y pasa al conectarlo', async () => {
+  const nuevo = { ...RESPUESTAS, flow_id: '555', screen_0_Pas_5: 'Colombia' };
+  await procesarWebhook(webhook('wamid.9', nuevo), [0]);
+  await procesarWebhook(webhook('wamid.10', nuevo), [0]);
+  await F.retomarFormularios();
+  assert.equal(llamadas.length, 0);
+  assert.equal(avisos.length, 1);
+  assert.match(avisos[0].params.MESSAGE, /\(555\)\. Pregunta: nombre, correo, Programa de inters, Gnero, Edad, Pas\./);
+  F.FORMULARIOS_CONECTADOS['555'] = 'Nuevo';
+  await F.retomarFormularios();
+  assert.equal(actualizaciones().length, 2);
 });
 
 test('el formulario de «WA - MBA», que no pregunta el programa, guarda los demás datos y no toca el programa', async () => {
-  await procesarWebhook(webhook('wamid.4', { screen_0__0: 'Luis Rojas', screen_0__1: 'luis@correo.com', screen_0_Gnero_2: '0_Másculino', screen_0_Edad_3: '40' }), [0]);
+  await procesarWebhook(webhook('wamid.4', { screen_0__0: 'Luis Rojas', screen_0__1: 'luis@correo.com', screen_0_Gnero_2: '0_Másculino', screen_0_Edad_3: '40', flow_id: 2087216688602895 }), [0]);
   const f = actualizaciones()[0].fields;
   assert.deepEqual([f.NAME, f.LAST_NAME, f.UF_CRM_CONTACT_1720650412576, 'UF_CRM_64C92DE4B1334' in f], ['Luis', 'Rojas', '18395', false]);
 });
 
-test('ignora los mensajes normales y los formularios que no son de admisión', async () => {
+test('ignora los mensajes normales', () => {
   assert.deepEqual(formulariosDelWebhook({ object: 'whatsapp_business_account', entry: [{ changes: [{ value: { messages: [{ id: 'x', from: TEL, type: 'text', text: { body: 'hola' } }], statuses: [{}] } }] }] }), []);
-  await procesarWebhook(webhook('wamid.3', { comentario: 'todo bien', flow_token: 'unused' }), [0]);
-  assert.equal(llamadas.length, 0);
 });

@@ -14,6 +14,7 @@ import { vapiChatCompletions } from './routes/vapiLlm';
 import { webchatMessage, webchatPage } from './routes/webchat';
 import { metaVerify, verifyMetaSignature, metaWebhook } from './routes/meta';
 import { formularioWhatsAppWebhook } from './routes/formularioWhatsApp';
+import { retomarFormularios } from './crm/formularioWhatsApp';
 import { dashboardPage, metricsSummary, conversacionDetalle } from './routes/dashboard';
 import { callsPage, callsData } from './routes/calls';
 import { initDb, dbRecentAudit, dbEnabled, dbHealth, startRetentionSweep, dbConfigPublicadas } from './store/db';
@@ -265,6 +266,7 @@ if (marca.otrosCanales) {
 if (marca.key === 'carver') {
   app.get('/webhooks/whatsapp', metaVerify);
   app.post('/webhooks/whatsapp', verifyMetaSignature, manejarAsync(formularioWhatsAppWebhook));
+  retomarFormularios().catch((e) => log.error('formularios de WhatsApp en espera: error', { err: String(e) }));
 }
 
 // Errores de cualquier ruta, incluido el rechazo de un handler async: se registran y se responde 500.
