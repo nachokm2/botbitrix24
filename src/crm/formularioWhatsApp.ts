@@ -17,7 +17,8 @@ import { mergeMultifield } from './crmWrite';
  *
  * Solo se escriben los formularios CONECTADOS a mano acá (pedido del 04-12-2026: que un anuncio nuevo con
  * otras preguntas no llene mal las fichas). Los demás quedan en espera y se avisa; al conectarlos y
- * desplegar, lo que estaba en espera pasa a Bitrix.
+ * desplegar, lo que estaba en espera pasa a Bitrix. Excepción: los que llegan sin identificador ni anuncio y
+ * preguntan el programa (ver SIN_IDENTIFICADOR_CON_PROGRAMA, 05-12-2026).
  */
 
 type Dato = 'nombre' | 'correo' | 'programa' | 'genero' | 'edad';
@@ -39,7 +40,15 @@ export const FORMULARIOS_CONECTADOS: Record<string, Conectado> = {
   '2087216688602895': MBA,
   'ad 120256720438440285': MBA,
 };
-const identificador = (f: Pick<Formulario, 'respuestas' | 'anuncio'>) => String(f.respuestas.flow_id || f.anuncio || 'sin identificador');
+const SIN_IDENTIFICADOR = 'sin identificador';
+const identificador = (f: Pick<Formulario, 'respuestas' | 'anuncio'>) => String(f.respuestas.flow_id || f.anuncio || SIN_IDENTIFICADOR);
+/**
+ * Cuando Meta no manda ni el identificador ni el anuncio, no hay con qué conectarlo a mano y quedaría en espera
+ * para siempre: así quedaron los dos formularios reales del anuncio de Psicología del 04 y 05-12-2026. Pasa a
+ * Bitrix igual si se reconocen todas sus preguntas y el formulario mismo pregunta el programa: no hay nada que
+ * suponer. Sin el programa (como «WA - MBA») sigue esperando, porque habría que adivinarlo por el anuncio.
+ */
+const SIN_IDENTIFICADOR_CON_PROGRAMA: Conectado = { nombre: 'sin identificador, con programa preguntado' };
 
 /** Qué dato es cada pregunta. Meta suele quitar las letras con tilde del identificador ("Gnero"). */
 const PREGUNTAS: Record<string, Dato> = {
@@ -125,7 +134,10 @@ export function leerFormulario(f: Pick<Formulario, 'respuestas' | 'anuncio'>): {
     else if (dato === 'genero') datos.genero = generoDe(opcion);
     else if (dato === 'edad') datos.edad = Number(/^[1-9]\d(?!\d)/.exec(valor)?.[0]) || undefined;
   }
-  const formulario = todas ? FORMULARIOS_CONECTADOS[identificador(f)] : undefined;
+  const id = identificador(f);
+  const formulario = !todas
+    ? undefined
+    : (FORMULARIOS_CONECTADOS[id] ?? (id === SIN_IDENTIFICADOR && datos.programa ? SIN_IDENTIFICADOR_CON_PROGRAMA : undefined));
   if (formulario?.programa) datos.programa ??= formulario.programa;
   return { datos, conectado: formulario?.nombre, preguntas };
 }
@@ -227,11 +239,15 @@ function cambiarEspera(cambio: (lista: Formulario[]) => Formulario[]): Promise<v
   return turno;
 }
 
-/** Un formulario sin conectar: queda en espera y se avisa, una vez por semana y por formulario. */
+/**
+ * Un formulario sin conectar: queda en espera y se avisa, una vez por semana por formulario. El formulario se
+ * distingue por su identificador y sus preguntas: todos los que llegan «sin identificador» comparten el primero,
+ * y el aviso de uno callaba los de otros formularios (el 04-12-2026, el de «WA - MBA» calló los de Psicología).
+ */
 async function avisarSinConectar(f: Formulario, preguntas: string[]): Promise<void> {
   const id = identificador(f);
   void audit({ type: 'formulario_wa_sin_conectar', detail: { id, preguntas, anuncio: f.anuncio } });
-  if (!(await once(`formulario_wa:aviso:${id}`, 7 * 86_400))) return;
+  if (!(await once(`formulario_wa:aviso:${id}:${preguntas.join(',')}`, 7 * 86_400))) return;
   const texto =
     `Llegó un formulario de WhatsApp de Carver que no está conectado a Bitrix (${id}). Pregunta: ${preguntas.join(', ')}. ` +
     'Las respuestas quedaron guardadas y pasarán a Bitrix cuando se conecte.';

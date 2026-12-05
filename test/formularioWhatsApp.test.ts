@@ -184,6 +184,38 @@ test('«WA - MBA» se reconoce por su anuncio cuando Meta no manda el identifica
   assert.equal(F.leerFormulario({ respuestas: { ...respuestas, screen_0_Pas_4: 'Colombia' }, anuncio: 'ad 120256720438440285' }).conectado, undefined);
 });
 
+test('sin identificador ni anuncio pasa a Bitrix si se reconocen todas las preguntas y pregunta el programa', async () => {
+  // Los dos formularios reales de Psicología del 04 y 05-12-2026 llegaron así y quedaron en espera.
+  const { flow_id, ...sinIdentificador } = RESPUESTAS;
+  await procesarWebhook(webhook('wamid.11', sinIdentificador), [0]);
+  assert.equal(actualizaciones()[0].fields.UF_CRM_64C92DE4B1334, 'Maestría en Neurodivergencia');
+  assert.equal(auditorias.at(-1).type, 'formulario_wa_guardado');
+  assert.equal(avisos.length, 0);
+  // Con una pregunta que no se reconoce, o con identificador sin conectar, sigue esperando.
+  assert.equal(F.leerFormulario({ respuestas: { ...sinIdentificador, screen_0_Pas_5: 'Colombia' } }).conectado, undefined);
+  assert.equal(F.leerFormulario({ respuestas: { ...sinIdentificador, flow_id: '556' } }).conectado, undefined);
+});
+
+test('lo que estaba en espera sin identificador pasa a Bitrix al reiniciar', async () => {
+  const { flow_id, ...sinIdentificador } = RESPUESTAS;
+  respuestas['crm.duplicate.findbycomm'] = () => [];
+  await procesarWebhook(webhook('wamid.12', sinIdentificador), [0]);
+  assert.equal(actualizaciones().length, 0);
+  respuestas['crm.duplicate.findbycomm'] = () => ({ CONTACT: [20] });
+  await F.retomarFormularios();
+  assert.equal(actualizaciones().length, 1);
+});
+
+test('el aviso de un formulario sin identificador no calla el de otro con otras preguntas', async () => {
+  // El 04-12-2026, el aviso de «WA - MBA» sin identificador calló durante una semana los de Psicología.
+  const mba = { screen_0__0: 'Luis Rojas', screen_0__1: 'luis@correo.com', screen_0_Gnero_2: '0_Masculino', screen_0_Edad_3: '40' };
+  await procesarWebhook(webhook('wamid.13', mba), [0]);
+  await procesarWebhook(webhook('wamid.14', mba), [0]);
+  await procesarWebhook(webhook('wamid.15', { ...mba, screen_0_Pas_4: 'Chile' }), [0]);
+  assert.equal(avisos.length, 2);
+  assert.equal(llamadas.length, 0);
+});
+
 test('ignora los mensajes normales', () => {
   assert.deepEqual(formulariosDelWebhook({ object: 'whatsapp_business_account', entry: [{ changes: [{ value: { messages: [{ id: 'x', from: TEL, type: 'text', text: { body: 'hola' } }], statuses: [{}] } }] }] }), []);
 });
