@@ -1,0 +1,53 @@
+<script>
+/* Carver University: el mensaje de WhatsApp dice desde qué programa o página escribe la persona.
+   Reemplaza el texto de todos los enlaces a WhatsApp de Carver (+1 321 300 1034) de las páginas en español.
+   En las páginas de programa nombra el programa; en las demás, la página. El bot de Carver lee ese texto
+   y anota el programa y el origen en el prospecto y la negociación de Bitrix. */
+(function () {
+  var NUMERO = '13213001034';
+  var PROGRAMAS = {
+    'maestria-en-arquitectura-de-software': 'la Maestría en Arquitectura de Software',
+    'maestria-en-ciencias-en-educacion-virtual': 'la Maestría en Ciencias en Educación Virtual',
+    'maestria-en-educación-en-salud-y-simulacion-clinica': 'la Maestría en Educación en Salud y Simulación Clínica',
+    'maestria-en-ergonomia-ocupacional-y-gestion': 'la Maestría en Ergonomía Ocupacional y Gestión',
+    'maestria-en-gestion-de-seguridad-y-salud-ocupacional': 'la Maestría en Gestión de Seguridad y Salud Ocupacional',
+    'maestria-en-gestion-estrategica-organizaciones-de-salud': 'la Maestría en Gestión Estratégica de Organizaciones de Salud',
+    'maestria-en-ingenieria': 'la Maestría en Ingeniería',
+    'maestria-en-inteligencia-artificial': 'la Maestría en Inteligencia Artificial',
+    'maestria-en-neurodivergencia': 'la Maestría en Neurodivergencia',
+    'maestria-en-salud-mental': 'la Maestría en Salud Mental',
+    'maestriaenadministraciondeempresas': 'la Maestría en Administración de Empresas MBA',
+    'maestriaenadministracionpublica': 'la Maestría en Administración Pública',
+    'maestriaenpsicologia': 'la Maestría en Psicología',
+    'licenciatura-en-administracion-de-empresas': 'la Licenciatura en Administración de Empresas',
+    'licenciaturaeningenieriainformatica': 'la Licenciatura en Ingeniería Informática',
+    'licenciaturaenpsicologia': 'la Licenciatura en Psicología',
+    'postgrado': 'los programas de postgrado',
+    'pregrado': 'los programas de pregrado'
+  };
+  var ruta = location.pathname;
+  if (!/^\/es(\/|$)/.test(ruta)) return; // solo el sitio en español
+  var partes = ruta.replace(/\/+$/, '').split('/');
+  var clave = '';
+  try { clave = decodeURIComponent(partes[partes.length - 1] || ''); } catch (e) { clave = partes[partes.length - 1] || ''; }
+  var texto;
+  if (PROGRAMAS[clave]) {
+    texto = 'Hola, quiero información sobre ' + PROGRAMAS[clave] + ' de Carver University';
+  } else {
+    var pagina = (document.title || '').split('|')[0].replace(/\s+/g, ' ').trim();
+    if (ruta === '/es' || ruta === '/es/') pagina = 'Inicio';
+    texto = 'Hola, quiero información sobre los programas de Carver University' + (pagina ? ' (vengo de: ' + pagina.slice(0, 80) + ')' : '');
+  }
+  var destino = 'https://wa.me/' + NUMERO + '?text=' + encodeURIComponent(texto);
+  function arreglar() {
+    var enlaces = document.querySelectorAll('a[href*="wa.me/' + NUMERO + '"], a[href*="api.whatsapp.com/send"]');
+    for (var i = 0; i < enlaces.length; i++) {
+      var href = enlaces[i].getAttribute('href') || '';
+      if (href.indexOf(NUMERO) === -1) continue;
+      enlaces[i].setAttribute('href', destino);
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', arreglar); else arreglar();
+  window.addEventListener('load', arreglar);
+})();
+</script>

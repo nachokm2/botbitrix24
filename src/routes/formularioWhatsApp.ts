@@ -1,13 +1,14 @@
 import type { Request, Response } from 'express';
 import { marcarAnuncio, type LlegadaPorAnuncio } from '../crm/anuncioWhatsApp';
 import { recibirFormulario, type Formulario } from '../crm/formularioWhatsApp';
+import { marcarOrigen, origenDelMensaje, type MensajeEntrante, type Origen } from '../crm/origenWhatsApp';
 import { log } from '../log';
 import { once } from '../store/kv';
 
 /**
  * POST /webhooks/whatsapp — mensajes del número de WhatsApp de Carver, directo de Meta. Solo interesan las
- * respuestas de formularios (interactive → nfm_reply) y el anuncio del que vino el chat (referral, 05-12-2026);
- * el resto de la conversación sigue por ChatApp.
+ * respuestas de formularios (interactive → nfm_reply), el anuncio del que vino el chat (referral, 05-12-2026) y
+ * la página de la web o el programa que nombra el mensaje (06-12-2026); el resto de la conversación sigue por ChatApp.
  * El handshake y la firma son los de routes/meta.ts (META_VERIFY_TOKEN y META_APP_SECRET).
  */
 export async function formularioWhatsAppWebhook(req: Request, res: Response) {
@@ -66,14 +67,39 @@ export function llegadasPorAnuncio(body: any): LlegadaPorAnuncio[] {
   return out;
 }
 
+/** Los mensajes de texto que dicen de qué página de la web o por qué programa escribe la persona (06-12-2026). Pura. */
+export function mensajesConOrigen(body: any): Array<{ mensaje: MensajeEntrante; origen: Origen }> {
+  if (body?.object !== 'whatsapp_business_account') return [];
+  const out: Array<{ mensaje: MensajeEntrante; origen: Origen }> = [];
+  for (const entry of body.entry ?? []) {
+    for (const cambio of entry?.changes ?? []) {
+      for (const m of cambio?.value?.messages ?? []) {
+        const texto = m?.type === 'text' ? String(m.text?.body ?? '') : '';
+        const origen = texto ? origenDelMensaje(texto) : null;
+        if (!origen) continue;
+        const telefono = String(m.from ?? '').replace(/\D/g, '');
+        const usuario = String(m.from_user_id ?? '').trim() || undefined;
+        if (!telefono && !usuario) continue;
+        out.push({ mensaje: { id: String(m.id), telefono, usuario, fecha: Number(m.timestamp) * 1000 || Date.now(), texto }, origen });
+      }
+    }
+  }
+  return out;
+}
+
 export async function procesarWebhook(body: any, esperas?: number[]): Promise<void> {
-  // En paralelo con los formularios: los dos esperan a que Bitrix cree las fichas.
-  const anuncios = llegadasPorAnuncio(body).map(async (l) => {
-    if (await once(`anuncio_wa:${l.id}`, 7 * 86400)) await marcarAnuncio(l, esperas);
-  }).map((p) => p.catch((e) => log.error('anuncio de WhatsApp: error', { err: String(e) })));
+  // En paralelo con los formularios: todos esperan a que Bitrix cree las fichas.
+  const enParalelo = [
+    ...llegadasPorAnuncio(body).map(async (l) => {
+      if (await once(`anuncio_wa:${l.id}`, 7 * 86400)) await marcarAnuncio(l, esperas);
+    }),
+    ...mensajesConOrigen(body).map(async ({ mensaje, origen }) => {
+      if (await once(`origen_wa:${mensaje.id}`, 7 * 86400)) await marcarOrigen(mensaje, origen, esperas);
+    }),
+  ].map((p) => p.catch((e) => log.error('chat de WhatsApp: error al anotar anuncio u origen', { err: String(e) })));
   for (const f of formulariosDelWebhook(body)) {
     if (!(await once(`formulario_wa:${f.id}`, 7 * 86400))) continue; // Meta reintenta hasta 7 días
     await recibirFormulario(f, esperas);
   }
-  await Promise.all(anuncios);
+  await Promise.all(enParalelo);
 }

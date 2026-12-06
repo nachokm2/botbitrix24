@@ -121,9 +121,17 @@ async function negociacion(filter: Record<string, unknown>, auth: Auth): Promise
  * sesión (por ejemplo, porque el chat siguió en una que ya estaba abierta): el prospecto que encuentra el formulario
  * por el teléfono, y la negociación que salió de él o, si el chat se sumó a una ficha que ya existía, la abierta
  * más reciente del contacto.
+ *
+ * `atrasMs`: cuánto antes del mensaje pudo abrirse la sesión. Para el primer mensaje del chat, diez minutos; para uno
+ * que llega a mitad de la conversación (crm/origenWhatsApp.ts), días, recorriendo más páginas.
  */
-export async function fichasParaMarcar(l: LlegadaPorAnuncio, auth: Auth): Promise<{ lead: number; deal: number; ajena?: number }> {
-  const sesion = await fichaDeLaSesion([l.telefono, l.usuario], l.fecha - 10 * 60_000, l.fecha + 3_600_000, auth);
+export async function fichasParaMarcar(
+  l: Pick<LlegadaPorAnuncio, 'telefono' | 'usuario' | 'fecha'>,
+  auth: Auth,
+  atrasMs = 10 * 60_000,
+  paginas = 1,
+): Promise<{ lead: number; deal: number; ajena?: number }> {
+  const sesion = await fichaDeLaSesion([l.telefono, l.usuario], l.fecha - atrasMs, l.fecha + 3_600_000, auth, paginas);
   if (sesion?.tipo === 'deal') {
     const propia = await negociacion({ ID: sesion.id }, auth);
     return propia ? { lead: 0, deal: propia } : { lead: 0, deal: 0, ajena: sesion.id };
