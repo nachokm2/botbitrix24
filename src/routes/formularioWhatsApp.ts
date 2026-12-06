@@ -1,9 +1,16 @@
 import type { Request, Response } from 'express';
 import { marcarAnuncio, type LlegadaPorAnuncio } from '../crm/anuncioWhatsApp';
 import { recibirFormulario, type Formulario } from '../crm/formularioWhatsApp';
-import { marcarOrigen, origenDelMensaje, type MensajeEntrante, type Origen } from '../crm/origenWhatsApp';
+import {
+  marcarOrigen,
+  origenDelMensaje,
+  SILENCIO_NUEVA_MS,
+  VENTANA_APERTURA_MS,
+  type MensajeEntrante,
+  type Origen,
+} from '../crm/origenWhatsApp';
 import { log } from '../log';
-import { once } from '../store/kv';
+import { getJson, once, setJson } from '../store/kv';
 
 /**
  * POST /webhooks/whatsapp — mensajes del número de WhatsApp de Carver, directo de Meta. Solo interesan las
@@ -87,15 +94,49 @@ export function mensajesConOrigen(body: any): Array<{ mensaje: MensajeEntrante; 
   return out;
 }
 
+/**
+ * ¿El mensaje está al comienzo de la conversación? Guarda cuándo empezó la de cada persona: la abre el primer mensaje
+ * tras un día de silencio. El programa que la persona escribe solo cuenta en la primera media hora: más adelante suele
+ * hablar de lo que ya estudió o de otros programas que se le ofrecieron. El mensaje de un botón de la web siempre abre
+ * la conversación, así que no pasa por aquí.
+ */
+async function alComienzo(remitente: string, fecha: number): Promise<boolean> {
+  const clave = `wa:conversacion:${remitente}`;
+  const previa = await getJson<{ inicio: number; ultimo: number }>(clave).catch(() => null);
+  const inicio = !previa || fecha - previa.ultimo > SILENCIO_NUEVA_MS ? fecha : previa.inicio;
+  await setJson(clave, { inicio, ultimo: Math.max(fecha, previa?.ultimo ?? 0) }, 2 * 86_400).catch(() => undefined);
+  return fecha - inicio <= VENTANA_APERTURA_MS;
+}
+
+/** Todos los mensajes que escribió la persona, con quién y cuándo. Pura. */
+function entrantes(body: any): Array<{ id: string; remitente: string; fecha: number }> {
+  const out: Array<{ id: string; remitente: string; fecha: number }> = [];
+  for (const entry of body?.entry ?? []) {
+    for (const cambio of entry?.changes ?? []) {
+      for (const m of cambio?.value?.messages ?? []) {
+        const remitente = String(m?.from ?? '').replace(/\D/g, '') || String(m?.from_user_id ?? '').trim();
+        if (remitente) out.push({ id: String(m.id), remitente, fecha: Number(m.timestamp) * 1000 || Date.now() });
+      }
+    }
+  }
+  return out;
+}
+
 export async function procesarWebhook(body: any, esperas?: number[]): Promise<void> {
+  const comienzo = new Map<string, boolean>();
+  if (body?.object === 'whatsapp_business_account') {
+    for (const m of entrantes(body)) comienzo.set(m.id, await alComienzo(m.remitente, m.fecha));
+  }
   // En paralelo con los formularios: todos esperan a que Bitrix cree las fichas.
   const enParalelo = [
     ...llegadasPorAnuncio(body).map(async (l) => {
       if (await once(`anuncio_wa:${l.id}`, 7 * 86400)) await marcarAnuncio(l, esperas);
     }),
-    ...mensajesConOrigen(body).map(async ({ mensaje, origen }) => {
-      if (await once(`origen_wa:${mensaje.id}`, 7 * 86400)) await marcarOrigen(mensaje, origen, esperas);
-    }),
+    ...mensajesConOrigen(body)
+      .filter(({ mensaje, origen }) => origen.pagina || comienzo.get(mensaje.id))
+      .map(async ({ mensaje, origen }) => {
+        if (await once(`origen_wa:${mensaje.id}`, 7 * 86400)) await marcarOrigen(mensaje, origen, esperas);
+      }),
   ].map((p) => p.catch((e) => log.error('chat de WhatsApp: error al anotar anuncio u origen', { err: String(e) })));
   for (const f of formulariosDelWebhook(body)) {
     if (!(await once(`formulario_wa:${f.id}`, 7 * 86400))) continue; // Meta reintenta hasta 7 días

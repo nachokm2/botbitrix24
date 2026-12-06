@@ -83,9 +83,20 @@ export function origenDelMensaje(texto: string): Origen | null {
     // Los botones de antes del fragmento: vienen de la web, pero no dicen de qué página.
     if (/^(?:los programas de carver university|el programa)$/i.test(resto)) return { pagina: SIN_PAGINA };
   }
+  // Quien cuenta lo que ya estudió («soy licenciada en psicología», «tengo una licenciatura en…») no está pidiendo
+  // ese programa.
+  if (ESTUDIOS_PROPIOS.test(t)) return null;
   const p = programaNombrado(t);
   return p ? { programa: p.nombre } : null;
 }
+
+const ESTUDIOS_PROPIOS =
+  /(^|[^a-záéíóúñ])(soy (un |una )?(licenciad[oa]|ingenier[oa]|psic[oó]log[oa]|egresad[oa]|titulad[oa]|profesional|magister|m[aá]ster)|estudi[eé]|egresad[oa]|me gradu[eé]|titulad[oa]|licenciad[oa]|mi (t[ií]tulo|carrera|profesi[oó]n|pregrado)|tengo (una |un |el |la |mi )?(licenciatura|t[ií]tulo|maestr[ií]a|grado|carrera))([^a-záéíóúñ]|$)/i;
+
+/** Cuánto después del primer mensaje de la conversación todavía se toma en cuenta el programa que escribe la persona. */
+export const VENTANA_APERTURA_MS = 30 * 60_000;
+/** Silencio tras el cual el siguiente mensaje de la persona abre una conversación nueva. */
+export const SILENCIO_NUEVA_MS = 86_400_000;
 
 const texto = (v: unknown) => String(v ?? '').trim();
 

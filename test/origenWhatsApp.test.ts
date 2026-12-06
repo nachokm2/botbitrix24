@@ -35,10 +35,10 @@ const { procesarWebhook, mensajesConOrigen } = await import('../src/routes/formu
 
 const TEL = '573000000002';
 let n = 0;
-const webhook = (texto: string) => ({
+const webhook = (texto: string, de = TEL, cuando = Date.now()) => ({
   object: 'whatsapp_business_account',
   entry: [{ changes: [{ field: 'messages', value: { messages: [
-    { id: `wamid.o${++n}`, from: TEL, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: texto } },
+    { id: `wamid.o${++n}`, from: de, timestamp: String(Math.floor(cuando / 1000)), type: 'text', text: { body: texto } },
   ] } }] }],
 });
 const WEB_PSICOLOGIA = 'Hola, quiero información sobre la Maestría en Psicología de Carver University';
@@ -125,7 +125,29 @@ test('no pisa el origen ni el programa que ya tiene la ficha', async () => {
   assert.deepEqual(Object.keys(actualizaciones('deal')[0].fields), ['UTM_SOURCE', 'UTM_MEDIUM', 'UTM_CONTENT']);
 });
 
-test('el programa escrito a mitad de la conversación busca la sesión de los días anteriores', async () => {
+test('quien cuenta lo que ya estudió no está pidiendo ese programa', () => {
+  assert.equal(origenDelMensaje('soy licenciada en psicología'), null);
+  assert.equal(origenDelMensaje('Tengo una licenciatura en psicología y busco algo más'), null);
+  assert.equal(origenDelMensaje('estudié ingeniería industrial'), null);
+  // Presentarse con el nombre no cuenta como estudios.
+  assert.deepEqual(origenDelMensaje('hola soy Ana, quiero info de la maestría en salud mental'), { programa: 'Maestría en Salud Mental' });
+});
+
+test('el programa escrito pasada la primera media hora de la conversación no se anota', async () => {
+  // A esa altura la persona suele hablar de lo que ya estudió o de otros programas que se le ofrecieron.
+  const otro = '573000000099';
+  await procesarWebhook(webhook('hola, buenas', otro, Date.now() - 2 * 3_600_000), [0]);
+  await procesarWebhook(webhook('me interesa la maestria en salud mental', otro), [0]);
+  assert.equal(llamadas.length, 0);
+  // Después de un día sin escribir, empieza una conversación nueva.
+  const tercero = '573000000098';
+  await procesarWebhook(webhook('hola', tercero, Date.now() - 2 * 86_400_000), [0]);
+  respuestas['crm.activity.list'] = () => [{ ID: '1', OWNER_TYPE_ID: '1', OWNER_ID: '7', PROVIDER_PARAMS: { USER_CODE: `ank_chats_app24_ca_whats_app|31|${tercero}|77` } }];
+  await procesarWebhook(webhook('me interesa la maestria en salud mental', tercero), [0]);
+  assert.equal(actualizaciones('lead')[0].fields.UF_CRM_LEAD_1685750463854, 'Maestría en Salud Mental');
+});
+
+test('el programa escrito al comienzo busca la sesión de los días anteriores', async () => {
   await procesarWebhook(webhook('y la maestria en neurodivergencia cuanto cuesta?'), [0]);
   assert.deepEqual(actualizaciones('lead')[0].fields, { UF_CRM_LEAD_1685750463854: 'Maestría en Neurodivergencia' });
   const filtro = llamadas.find((l) => l.method === 'crm.activity.list')!.params.filter;
