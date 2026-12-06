@@ -24,13 +24,40 @@ import { fichaDeLaSesion } from './sesionWhatsApp';
 
 /** `telefono`: solo dígitos, vacío si la persona no lo muestra. `usuario`: su id de WhatsApp para la empresa ("CO.1234…"). */
 export type LlegadaPorAnuncio = { id: string; telefono: string; usuario?: string; fecha: number; anuncio: string; titular?: string };
-export type DatosAnuncio = { anuncio: string; conjunto?: string; nombreConjunto?: string; campana?: string; nombreCampana?: string; cuenta?: string };
+/** `pagina`: la página de Facebook del anuncio (facebook_page_id). */
+export type DatosAnuncio = {
+  anuncio: string;
+  conjunto?: string;
+  nombreConjunto?: string;
+  campana?: string;
+  nombreCampana?: string;
+  cuenta?: string;
+  pagina?: string;
+};
 type Dato = Exclude<keyof DatosAnuncio, 'nombreCampana'>;
 
-/** Los mismos campos que llena el servicio de los formularios de Meta. La negociación no tiene los del conjunto. */
-const CAMPOS: Record<'lead' | 'deal', Partial<Record<Dato, string>>> = {
-  lead: { anuncio: 'UF_CRM_AD_ID', conjunto: 'UF_CRM_ADSET_ID', nombreConjunto: 'UF_CRM_ADSET_NAME', campana: 'UF_CRM_CAMPAIGN_ID', cuenta: 'UF_CRM_ACCOUNT_ID' },
-  deal: { anuncio: 'UF_CRM_AD_ID', campana: 'UF_CRM_CAMPAIGN_ID', cuenta: 'UF_CRM_ACCOUNT_ID' },
+/**
+ * Los mismos campos que llena el servicio de los formularios de Meta, con sus etiquetas en Bitrix: ad_id, adset_id,
+ * adset_name, campaign_id, account_id y facebook_page_id. En la negociación, los del conjunto y la página tienen otro
+ * código (pedido del usuario del 06-12-2026: que la negociación los tenga todos).
+ */
+const CAMPOS: Record<'lead' | 'deal', Record<Dato, string>> = {
+  lead: {
+    anuncio: 'UF_CRM_AD_ID',
+    conjunto: 'UF_CRM_ADSET_ID',
+    nombreConjunto: 'UF_CRM_ADSET_NAME',
+    campana: 'UF_CRM_CAMPAIGN_ID',
+    cuenta: 'UF_CRM_ACCOUNT_ID',
+    pagina: 'UF_CRM_1778963581',
+  },
+  deal: {
+    anuncio: 'UF_CRM_AD_ID',
+    conjunto: 'UF_CRM_6A9876586E00F',
+    nombreConjunto: 'UF_CRM_6AD0D62A1CD39',
+    campana: 'UF_CRM_CAMPAIGN_ID',
+    cuenta: 'UF_CRM_ACCOUNT_ID',
+    pagina: 'UF_CRM_6A08D4C19662F',
+  },
 };
 
 const version = () => process.env.META_GRAPH_VERSION?.trim() || 'v23.0';
@@ -38,14 +65,15 @@ const version = () => process.env.META_GRAPH_VERSION?.trim() || 'v23.0';
 const token = () => process.env.META_ADS_TOKEN?.trim() || process.env.META_CAPI_TOKEN?.trim() || '';
 const CACHE_SEG = 7 * 86_400;
 
-/** Conjunto, campaña y cuenta del anuncio. Sin acceso a la API de Meta, solo el anuncio. */
+/** Conjunto, campaña, cuenta y página del anuncio. Sin acceso a la API de Meta, solo el anuncio. */
 export async function datosDelAnuncio(anuncio: string): Promise<DatosAnuncio> {
   const clave = `meta:anuncio:${anuncio}`;
   const guardado = await getJson<DatosAnuncio>(clave).catch(() => null);
   if (guardado) return guardado;
   if (!token()) return { anuncio };
   try {
-    const url = `https://graph.facebook.com/${version()}/${encodeURIComponent(anuncio)}?fields=account_id,adset{id,name},campaign{id,name}`;
+    const campos = 'account_id,adset{id,name,promoted_object},campaign{id,name},creative{object_story_spec}';
+    const url = `https://graph.facebook.com/${version()}/${encodeURIComponent(anuncio)}?fields=${campos}`;
     const res = await fetch(url, { headers: { Authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(15_000) });
     const j: any = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -59,6 +87,8 @@ export async function datosDelAnuncio(anuncio: string): Promise<DatosAnuncio> {
       campana: j.campaign?.id ? String(j.campaign.id) : undefined,
       nombreCampana: j.campaign?.name || undefined,
       cuenta: j.account_id ? `act_${j.account_id}` : undefined,
+      // La página del conjunto (a quién se le atribuye el chat) o, si no la trae, la de la pieza del anuncio.
+      pagina: String(j.adset?.promoted_object?.page_id || j.creative?.object_story_spec?.page_id || '') || undefined,
     };
     await setJson(clave, datos, CACHE_SEG).catch(() => undefined);
     return datos;
@@ -71,9 +101,9 @@ export async function datosDelAnuncio(anuncio: string): Promise<DatosAnuncio> {
 const texto = (v: unknown) => String(v ?? '').trim();
 
 /**
- * Marca una ficha. «marcada»: se escribieron los campos; «ya»: ya tenía este anuncio y su campaña; «otra»: venía
- * de otro anuncio y se dejó un comentario. Una ficha con este anuncio y sin campaña (Meta no respondió la vez
- * anterior) se completa.
+ * Marca una ficha. «marcada»: se escribieron campos; «ya»: ya tenía todo lo que se sabe del anuncio; «otra»: venía de
+ * otro anuncio y se dejó un comentario. Una ficha con este anuncio y campos vacíos (Meta no respondió la vez
+ * anterior, o el campo se agregó después) se completa, sin tocar lo que ya tiene.
  */
 async function marcarFicha(
   tipo: 'lead' | 'deal',
@@ -82,10 +112,10 @@ async function marcarFicha(
   titular: string | undefined,
   auth: Auth,
 ): Promise<'marcada' | 'ya' | 'otra'> {
-  const lista = await callCrm<any[]>(`crm.${tipo}.list`, { filter: { ID: id }, select: ['ID', 'UF_CRM_AD_ID', 'UF_CRM_CAMPAIGN_ID'] }, auth);
+  const campos = CAMPOS[tipo];
+  const lista = await callCrm<any[]>(`crm.${tipo}.list`, { filter: { ID: id }, select: ['ID', ...Object.values(campos)] }, auth);
   const actual = Array.isArray(lista) ? lista[0] : undefined;
-  const [anuncio, campana] = [texto(actual?.UF_CRM_AD_ID), texto(actual?.UF_CRM_CAMPAIGN_ID)];
-  if (anuncio === datos.anuncio && (campana || !datos.campana)) return 'ya';
+  const [anuncio, campana] = [texto(actual?.[campos.anuncio]), texto(actual?.[campos.campana])];
   if ((anuncio && anuncio !== datos.anuncio) || (!anuncio && campana)) {
     const de = titular ? `el anuncio «${titular}»` : `el anuncio ${datos.anuncio}`;
     const campanaNueva = datos.nombreCampana ? `, campaña «${datos.nombreCampana}»` : '';
@@ -103,7 +133,8 @@ async function marcarFicha(
     return 'otra';
   }
   const fields: Record<string, string> = {};
-  for (const [dato, campo] of Object.entries(CAMPOS[tipo]) as Array<[Dato, string]>) if (datos[dato]) fields[campo] = datos[dato]!;
+  for (const [dato, campo] of Object.entries(campos) as Array<[Dato, string]>) if (datos[dato] && !texto(actual?.[campo])) fields[campo] = datos[dato]!;
+  if (!Object.keys(fields).length) return 'ya';
   await callCrm(`crm.${tipo}.update`, { id, fields }, auth);
   return 'marcada';
 }

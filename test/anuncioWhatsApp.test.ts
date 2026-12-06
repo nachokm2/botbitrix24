@@ -35,7 +35,7 @@ let respuestaMeta: () => { ok: boolean; status: number; body: unknown } = () => 
   status: 200,
   body: {
     account_id: '915953800055118',
-    adset: { id: '120256716704370285', name: 'Campaña grupal maestrías | Colombia | Psicología' },
+    adset: { id: '120256716704370285', name: 'Campaña grupal maestrías | Colombia | Psicología', promoted_object: { page_id: '133920913134170' } },
     campaign: { id: '120255095180010285', name: 'Campaña grupal maestrías' },
     id: '120256719331230285',
   },
@@ -154,11 +154,20 @@ test('marca el prospecto nuevo y su negociación con los mismos campos que los f
       UF_CRM_ADSET_NAME: 'Campaña grupal maestrías | Colombia | Psicología',
       UF_CRM_CAMPAIGN_ID: '120255095180010285',
       UF_CRM_ACCOUNT_ID: 'act_915953800055118',
+      UF_CRM_1778963581: '133920913134170',
     },
   }]);
+  // La negociación: ad_id, adset_id, adset_name, campaign_id, account_id y facebook_page_id (06-12-2026).
   assert.deepEqual(actualizaciones('deal'), [{
     id: 70,
-    fields: { UF_CRM_AD_ID: AD, UF_CRM_CAMPAIGN_ID: '120255095180010285', UF_CRM_ACCOUNT_ID: 'act_915953800055118' },
+    fields: {
+      UF_CRM_AD_ID: AD,
+      UF_CRM_6A9876586E00F: '120256716704370285',
+      UF_CRM_6AD0D62A1CD39: 'Campaña grupal maestrías | Colombia | Psicología',
+      UF_CRM_CAMPAIGN_ID: '120255095180010285',
+      UF_CRM_ACCOUNT_ID: 'act_915953800055118',
+      UF_CRM_6A08D4C19662F: '133920913134170',
+    },
   }]);
   // La negociación se busca solo en los embudos propios.
   assert.equal(llamadas.find((l) => l.method === 'crm.deal.list')!.params.filter['@CATEGORY_ID'][0], 73);
@@ -183,10 +192,19 @@ test('una ficha que ya venía de otra campaña la conserva y queda un comentario
 });
 
 test('ya marcada con este anuncio, no se vuelve a escribir; un reintento de Meta tampoco', async () => {
-  fichas.lead = { ID: '7', UF_CRM_AD_ID: AD, UF_CRM_CAMPAIGN_ID: '120255095180010285' };
-  fichas.deal = { ...fichas.lead, ID: '70' };
+  fichas.lead = {
+    ID: '7', UF_CRM_AD_ID: AD, UF_CRM_ADSET_ID: 'x', UF_CRM_ADSET_NAME: 'x', UF_CRM_CAMPAIGN_ID: '120255095180010285', UF_CRM_ACCOUNT_ID: 'x', UF_CRM_1778963581: 'x',
+  };
+  fichas.deal = {
+    ID: '70', UF_CRM_AD_ID: AD, UF_CRM_6A9876586E00F: 'x', UF_CRM_6AD0D62A1CD39: 'x', UF_CRM_CAMPAIGN_ID: '120255095180010285', UF_CRM_ACCOUNT_ID: 'x', UF_CRM_6A08D4C19662F: 'x',
+  };
   await procesarWebhook(webhook(), [0]);
   assert.equal(llamadas.filter((l) => /update|comment/.test(l.method)).length, 0);
+  // Marcada antes de que existieran los campos de conjunto y página en la negociación: se completan solo esos.
+  fichas.deal = { ID: '70', UF_CRM_AD_ID: AD, UF_CRM_CAMPAIGN_ID: '120255095180010285', UF_CRM_ACCOUNT_ID: 'act_915953800055118' };
+  await procesarWebhook(webhook(), [0]);
+  assert.deepEqual(Object.keys(actualizaciones('deal')[0].fields).sort(), ['UF_CRM_6A08D4C19662F', 'UF_CRM_6A9876586E00F', 'UF_CRM_6AD0D62A1CD39']);
+  llamadas.length = 0;
   const w = webhook();
   fichas.lead = { ID: '7', UF_CRM_AD_ID: null, UF_CRM_CAMPAIGN_ID: null };
   await procesarWebhook(w, [0]);
@@ -214,7 +232,7 @@ test('consulta a Meta una sola vez por anuncio', async () => {
   await procesarWebhook(webhook(nuevo), [0]);
   await procesarWebhook(webhook(nuevo), [0]);
   assert.equal(consultasMeta.length - antes, 1);
-  assert.match(consultasMeta.at(-1)!, /\/555\?fields=account_id,adset\{id,name\},campaign\{id,name\}$/);
+  assert.match(consultasMeta.at(-1)!, /\/555\?fields=account_id,adset\{id,name,promoted_object\},campaign\{id,name\},creative\{object_story_spec\}$/);
 });
 
 test('si las fichas todavía no existen, reintenta; si nunca aparecen, queda en la auditoría', async () => {
