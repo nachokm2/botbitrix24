@@ -78,7 +78,58 @@ beforeEach(() => {
     'crm.lead.update': () => true,
     'crm.deal.update': () => true,
     'crm.timeline.comment.add': () => 1,
+    // Sin sesión de líneas abiertas encontrada: se buscan las fichas por el teléfono.
+    'crm.activity.list': () => [],
   };
+});
+
+/** La sesión de la línea 31 que Bitrix abrió para el chat, atada a la ficha indicada (1 prospecto, 2 negociación). */
+const sesion = (tipo: 1 | 2, id: number) => () => [
+  { ID: '1', OWNER_TYPE_ID: String(tipo), OWNER_ID: String(id), PROVIDER_PARAMS: { USER_CODE: 'ank_chats_app24_ca_whats_app|31|56911111111|5' } },
+  { ID: '2', OWNER_TYPE_ID: String(tipo), OWNER_ID: String(id), PROVIDER_PARAMS: { USER_CODE: `ank_chats_app24_ca_whats_app|31|${TEL}|77` } },
+];
+
+test('con la sesión del chat, marca la negociación donde quedó aunque el teléfono esté en otro contacto', async () => {
+  // Chat del 03-12-2026 16:43: el teléfono estaba en once contactos y el chat quedó en la negociación de otro.
+  respuestas['crm.activity.list'] = sesion(2, 3321995);
+  respuestas['crm.deal.list'] = (p) => (p.filter.ID === 3321995 && p.filter['@CATEGORY_ID'] ? [{ ID: '3321995', UF_CRM_AD_ID: null, UF_CRM_CAMPAIGN_ID: null }] : []);
+  await procesarWebhook(webhook(), [0]);
+  assert.deepEqual([actualizaciones('lead').length, actualizaciones('deal')[0].id], [0, 3321995]);
+  assert.equal(llamadas.some((l) => l.method === 'crm.duplicate.findbycomm'), false);
+});
+
+test('si la sesión quedó en una negociación de otro embudo, no la toca', async () => {
+  respuestas['crm.activity.list'] = sesion(2, 2604889);
+  respuestas['crm.deal.list'] = () => []; // no está en los embudos de la marca
+  await procesarWebhook(webhook(), [0, 0]);
+  assert.equal(llamadas.filter((l) => /update|comment/.test(l.method)).length, 0);
+  assert.deepEqual([auditorias.at(-1).type, auditorias.at(-1).detail.motivo], ['anuncio_wa_sin_marcar', 'embudo_ajeno']);
+});
+
+test('quien no muestra su teléfono (nombre de usuario) se encuentra por la sesión con su id de WhatsApp', async () => {
+  // Tres chats del 04-12-2026 llegaron así: ChatApp abrió la sesión con "CO.<id>" en lugar del teléfono.
+  const ID = 'CO.1234567890123456';
+  const w = webhook();
+  const m: any = w.entry[0].changes[0].value.messages[0];
+  delete m.from;
+  m.from_user_id = ID;
+  assert.deepEqual(llegadasPorAnuncio(w).map((l) => [l.telefono, l.usuario]), [['', ID]]);
+  respuestas['crm.activity.list'] = () => [{ ID: '3', OWNER_TYPE_ID: '1', OWNER_ID: '7', PROVIDER_PARAMS: { USER_CODE: `ank_chats_app24_ca_whats_app|31|${ID}|9` } }];
+  await procesarWebhook(w, [0]);
+  assert.deepEqual([actualizaciones('lead')[0].id, actualizaciones('deal')[0].id], [7, 70]);
+  // Sin sesión no hay teléfono con qué buscar: no se intenta y queda en la auditoría.
+  llamadas.length = 0;
+  respuestas['crm.activity.list'] = () => [];
+  m.id = 'wamid.sin-sesion';
+  await procesarWebhook(w, [0]);
+  assert.equal(llamadas.some((l) => l.method === 'crm.duplicate.findbycomm'), false);
+  assert.equal(auditorias.at(-1).type, 'anuncio_wa_sin_marcar');
+});
+
+test('si la sesión quedó en un prospecto, marca ese prospecto y la negociación que salió de él', async () => {
+  respuestas['crm.activity.list'] = sesion(1, 7);
+  await procesarWebhook(webhook(), [0]);
+  assert.deepEqual([actualizaciones('lead')[0].id, actualizaciones('deal')[0].id], [7, 70]);
 });
 
 test('lee el anuncio del primer mensaje; sin anuncio o desde una publicación, nada', () => {

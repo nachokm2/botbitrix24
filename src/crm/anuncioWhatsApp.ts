@@ -21,7 +21,8 @@ import { fichasDelChat } from './formularioWhatsApp';
  * persona) y el anuncio nuevo queda en un comentario. Si la API de Meta no responde, se guarda solo el anuncio.
  */
 
-export type LlegadaPorAnuncio = { id: string; telefono: string; fecha: number; anuncio: string; titular?: string };
+/** `telefono`: solo dígitos, vacío si la persona no lo muestra. `usuario`: su id de WhatsApp para la empresa ("CO.1234…"). */
+export type LlegadaPorAnuncio = { id: string; telefono: string; usuario?: string; fecha: number; anuncio: string; titular?: string };
 export type DatosAnuncio = { anuncio: string; conjunto?: string; nombreConjunto?: string; campana?: string; nombreCampana?: string; cuenta?: string };
 type Dato = Exclude<keyof DatosAnuncio, 'nombreCampana'>;
 
@@ -31,6 +32,8 @@ const CAMPOS: Record<'lead' | 'deal', Partial<Record<Dato, string>>> = {
   deal: { anuncio: 'UF_CRM_AD_ID', campana: 'UF_CRM_CAMPAIGN_ID', cuenta: 'UF_CRM_ACCOUNT_ID' },
 };
 
+/** La línea abierta del WhatsApp de Carver (ChatApp). */
+const LINEA_WHATSAPP = '31';
 const version = () => process.env.META_GRAPH_VERSION?.trim() || 'v23.0';
 /** El de la API de conversiones sirve si su usuario del sistema tiene acceso a la cuenta publicitaria. */
 const token = () => process.env.META_ADS_TOKEN?.trim() || process.env.META_CAPI_TOKEN?.trim() || '';
@@ -106,13 +109,63 @@ async function marcarFicha(
   return 'marcada';
 }
 
-/** La negociación del chat: la que salió del prospecto o, si el chat se sumó a una ficha que ya existía, la abierta más reciente. */
-async function negociacionDelChat(contacto: number, lead: number, auth: Auth): Promise<number> {
-  const buscar = async (filter: Record<string, unknown>) => {
-    const lista = await callCrm<any[]>('crm.deal.list', { filter: { ...filter, ...filtroEmbudosPropios() }, select: ['ID'], order: { DATE_CREATE: 'DESC' } }, auth);
-    return Number(Array.isArray(lista) ? lista[0]?.ID : 0) || 0;
-  };
-  return (lead ? await buscar({ LEAD_ID: lead }) : 0) || (contacto ? await buscar({ CONTACT_ID: contacto, CLOSED: 'N' }) : 0);
+/** Una negociación de los embudos de la marca que cumpla el filtro (la más nueva). */
+async function negociacion(filter: Record<string, unknown>, auth: Auth): Promise<number> {
+  const lista = await callCrm<any[]>('crm.deal.list', { filter: { ...filter, ...filtroEmbudosPropios() }, select: ['ID'], order: { DATE_CREATE: 'DESC' } }, auth);
+  return Number(Array.isArray(lista) ? lista[0]?.ID : 0) || 0;
+}
+
+/**
+ * La ficha a la que Bitrix ató la sesión del chat (la actividad de líneas abiertas de la línea 31). Es la fuente
+ * más segura: un mismo teléfono puede estar en muchos contactos, y en el chat del 03-12-2026 16:43 la ficha
+ * buscada por el teléfono era la de otro contacto que la negociación donde quedó el chat. null si no aparece
+ * (por ejemplo, porque el chat siguió en una sesión que ya estaba abierta).
+ *
+ * Quien usa nombre de usuario en WhatsApp puede no mostrar su teléfono: Meta lo identifica con un id propio
+ * ("CO.1234…", from_user_id) y ChatApp abre el chat con ese id. Tres de los chats del anuncio de Psicología del
+ * 04-12-2026 llegaron así; solo se pueden encontrar por la sesión.
+ */
+async function fichaDeLaSesion(l: LlegadaPorAnuncio, auth: Auth): Promise<{ tipo: 'lead' | 'deal' | 'otra'; id: number } | null> {
+  const { fecha } = l;
+  const ids = [l.telefono, l.usuario].filter(Boolean);
+  const lista = await callCrm<any[]>(
+    'crm.activity.list',
+    {
+      filter: {
+        PROVIDER_ID: 'IMOPENLINES_SESSION',
+        PROVIDER_TYPE_ID: LINEA_WHATSAPP,
+        '>=CREATED': new Date(fecha - 10 * 60_000).toISOString(),
+        '<CREATED': new Date(fecha + 3_600_000).toISOString(),
+      },
+      select: ['ID', 'OWNER_TYPE_ID', 'OWNER_ID', 'PROVIDER_PARAMS'],
+      order: { ID: 'ASC' },
+    },
+    auth,
+  );
+  // USER_CODE: "<conector>|<línea>|<teléfono o id de usuario>|<usuario de Bitrix>"
+  const a = (Array.isArray(lista) ? lista : []).find((x) => ids.includes(String(x?.PROVIDER_PARAMS?.USER_CODE ?? '').split('|')[2]));
+  if (!a) return null;
+  const tipo = String(a.OWNER_TYPE_ID) === '1' ? 'lead' : String(a.OWNER_TYPE_ID) === '2' ? 'deal' : 'otra';
+  return { tipo, id: Number(a.OWNER_ID) || 0 };
+}
+
+/**
+ * El prospecto y la negociación del chat. Con la sesión: su ficha, y si es un prospecto, la negociación que salió de
+ * él. Una negociación de otro embudo (en el chat del 04-12-2026 19:12, una de «Triple Certificación») no se toca.
+ * Sin la sesión: el prospecto que encuentra el formulario por el teléfono, y la negociación que salió de él o, si el
+ * chat se sumó a una ficha que ya existía, la abierta más reciente del contacto.
+ */
+export async function fichasParaMarcar(l: LlegadaPorAnuncio, auth: Auth): Promise<{ lead: number; deal: number; ajena?: number }> {
+  const sesion = await fichaDeLaSesion(l, auth);
+  if (sesion?.tipo === 'deal') {
+    const propia = await negociacion({ ID: sesion.id }, auth);
+    return propia ? { lead: 0, deal: propia } : { lead: 0, deal: 0, ajena: sesion.id };
+  }
+  if (sesion?.tipo === 'lead') return { lead: sesion.id, deal: await negociacion({ LEAD_ID: sesion.id }, auth) };
+  if (!l.telefono) return { lead: 0, deal: 0 };
+  const { contacto, lead } = await fichasDelChat(l.telefono, l.fecha, auth);
+  const deal = (lead ? await negociacion({ LEAD_ID: lead }, auth) : 0) || (contacto ? await negociacion({ CONTACT_ID: contacto, CLOSED: 'N' }, auth) : 0);
+  return { lead, deal };
 }
 
 const pausa = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -132,8 +185,11 @@ export async function marcarAnuncio(l: LlegadaPorAnuncio, esperas = ESPERAS_MS):
     await pausa(ms);
     try {
       const auth = (await getState()).auth ?? EMPTY_AUTH;
-      const { contacto, lead } = await fichasDelChat(l.telefono, l.fecha, auth);
-      const deal = await negociacionDelChat(contacto, lead, auth);
+      const { lead, deal, ajena } = await fichasParaMarcar(l, auth);
+      if (ajena) {
+        void audit({ type: 'anuncio_wa_sin_marcar', crmEntity: `deal#${ajena}`, detail: { motivo: 'embudo_ajeno', anuncio: l.anuncio } });
+        return;
+      }
       if (!lead && !deal) continue;
       const resultado = {
         ...(lead ? { lead: `${lead}:${await marcarFicha('lead', lead, datos, l.titular, auth)}` } : {}),

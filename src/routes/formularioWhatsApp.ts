@@ -54,9 +54,11 @@ export function llegadasPorAnuncio(body: any): LlegadaPorAnuncio[] {
         // Una publicación promocionada ("post") no tiene campaña que anotar.
         if (r?.source_type !== 'ad' || !/^\d+$/.test(String(r.source_id ?? ''))) continue;
         const telefono = String(m.from ?? '').replace(/\D/g, '');
-        if (!telefono) continue;
+        // Quien usa nombre de usuario puede no mostrar el teléfono: llega solo su id ("CO.1234…").
+        const usuario = String(m.from_user_id ?? '').trim() || undefined;
+        if (!telefono && !usuario) continue;
         const titular = String(r.headline ?? '').trim() || undefined;
-        out.push({ id: String(m.id), telefono, fecha: Number(m.timestamp) * 1000 || Date.now(), anuncio: String(r.source_id), titular });
+        out.push({ id: String(m.id), telefono, usuario, fecha: Number(m.timestamp) * 1000 || Date.now(), anuncio: String(r.source_id), titular });
       }
     }
   }
