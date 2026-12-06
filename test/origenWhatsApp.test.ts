@@ -129,6 +129,12 @@ test('quien cuenta lo que ya estudió no está pidiendo ese programa', () => {
   assert.equal(origenDelMensaje('soy licenciada en psicología'), null);
   assert.equal(origenDelMensaje('Tengo una licenciatura en psicología y busco algo más'), null);
   assert.equal(origenDelMensaje('estudié ingeniería industrial'), null);
+  // Casos reales del 15-11 al 06-12-2026.
+  assert.equal(origenDelMensaje('Actualmente estoy estudiando Ingeniería Industrial en la Universidad'), null);
+  assert.equal(origenDelMensaje('voy en mi segundo semestre de ingeniería civil industrial'), null);
+  // «Ingeniería» sola es demasiado general; con el nombre completo, sí.
+  assert.equal(origenDelMensaje('quisiera saber más de las carreras de ingeniería'), null);
+  assert.deepEqual(origenDelMensaje('información sobre el programa Maestría en Ingeniería'), { programa: 'Maestría en Ingeniería' });
   // Presentarse con el nombre no cuenta como estudios.
   assert.deepEqual(origenDelMensaje('hola soy Ana, quiero info de la maestría en salud mental'), { programa: 'Maestría en Salud Mental' });
 });

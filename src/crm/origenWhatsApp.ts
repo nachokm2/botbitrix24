@@ -55,7 +55,8 @@ function programaNombrado(texto: string): { slug: string; nombre: string } | und
 function programaPorArea(t: string): { slug: string; nombre: string } | undefined {
   const candidatos = programasBase()
     .map((p) => ({ slug: p.slug, nombre: p.nombre, area: letras(p.nombre.replace(/^(maestr[ií]a|licenciatura) en /i, '').replace(/\s+MBA$/i, '')) }))
-    .filter((p) => p.area.length >= 8 && t.includes(p.area));
+    // «Ingeniería» sola es demasiado general (la mencionan quienes la estudian o preguntan por otras carreras).
+    .filter((p) => p.area.length >= 8 && !AREAS_GENERICAS.has(p.area) && t.includes(p.area));
   const largo = Math.max(0, ...candidatos.map((p) => p.area.length));
   const ganadores = candidatos.filter((p) => p.area.length === largo);
   return ganadores.length === 1 ? { slug: ganadores[0].slug, nombre: ganadores[0].nombre } : undefined;
@@ -91,7 +92,9 @@ export function origenDelMensaje(texto: string): Origen | null {
 }
 
 const ESTUDIOS_PROPIOS =
-  /(^|[^a-záéíóúñ])(soy (un |una )?(licenciad[oa]|ingenier[oa]|psic[oó]log[oa]|egresad[oa]|titulad[oa]|profesional|magister|m[aá]ster)|estudi[eé]|egresad[oa]|me gradu[eé]|titulad[oa]|licenciad[oa]|mi (t[ií]tulo|carrera|profesi[oó]n|pregrado)|tengo (una |un |el |la |mi )?(licenciatura|t[ií]tulo|maestr[ií]a|grado|carrera))([^a-záéíóúñ]|$)/i;
+  /(^|[^a-záéíóúñ])(soy (un |una )?(licenciad[oa]|ingenier[oa]|psic[oó]log[oa]|egresad[oa]|titulad[oa]|profesional|magister|m[aá]ster)|estudi[eé]|estoy estudiando|estudio|semestre|egresad[oa]|me gradu[eé]|titulad[oa]|licenciad[oa]|mi (t[ií]tulo|carrera|profesi[oó]n|pregrado)|tengo (una |un |el |la |mi )?(licenciatura|t[ií]tulo|maestr[ií]a|grado|carrera))([^a-záéíóúñ]|$)/i;
+
+const AREAS_GENERICAS = new Set(['ingenieria']);
 
 /** Cuánto después del primer mensaje de la conversación todavía se toma en cuenta el programa que escribe la persona. */
 export const VENTANA_APERTURA_MS = 30 * 60_000;
