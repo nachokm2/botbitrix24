@@ -5,6 +5,7 @@ import { EMPTY_AUTH, getState, type Auth } from '../store';
 import { getJson, setJson } from '../store/kv';
 import { filtroEmbudosPropios } from './embudos';
 import { fichasDelChat } from './formularioWhatsApp';
+import { fichaDeLaSesion } from './sesionWhatsApp';
 
 /**
  * Campaña y anuncio de los chats de WhatsApp de Carver → la ficha en Bitrix. Pedido del usuario del 05-12-2026.
@@ -32,8 +33,6 @@ const CAMPOS: Record<'lead' | 'deal', Partial<Record<Dato, string>>> = {
   deal: { anuncio: 'UF_CRM_AD_ID', campana: 'UF_CRM_CAMPAIGN_ID', cuenta: 'UF_CRM_ACCOUNT_ID' },
 };
 
-/** La línea abierta del WhatsApp de Carver (ChatApp). */
-const LINEA_WHATSAPP = '31';
 const version = () => process.env.META_GRAPH_VERSION?.trim() || 'v23.0';
 /** El de la API de conversiones sirve si su usuario del sistema tiene acceso a la cuenta publicitaria. */
 const token = () => process.env.META_ADS_TOKEN?.trim() || process.env.META_CAPI_TOKEN?.trim() || '';
@@ -116,47 +115,15 @@ async function negociacion(filter: Record<string, unknown>, auth: Auth): Promise
 }
 
 /**
- * La ficha a la que Bitrix ató la sesión del chat (la actividad de líneas abiertas de la línea 31). Es la fuente
- * más segura: un mismo teléfono puede estar en muchos contactos, y en el chat del 03-12-2026 16:43 la ficha
- * buscada por el teléfono era la de otro contacto que la negociación donde quedó el chat. null si no aparece
- * (por ejemplo, porque el chat siguió en una sesión que ya estaba abierta).
- *
- * Quien usa nombre de usuario en WhatsApp puede no mostrar su teléfono: Meta lo identifica con un id propio
- * ("CO.1234…", from_user_id) y ChatApp abre el chat con ese id. Tres de los chats del anuncio de Psicología del
- * 04-12-2026 llegaron así; solo se pueden encontrar por la sesión.
- */
-async function fichaDeLaSesion(l: LlegadaPorAnuncio, auth: Auth): Promise<{ tipo: 'lead' | 'deal' | 'otra'; id: number } | null> {
-  const { fecha } = l;
-  const ids = [l.telefono, l.usuario].filter(Boolean);
-  const lista = await callCrm<any[]>(
-    'crm.activity.list',
-    {
-      filter: {
-        PROVIDER_ID: 'IMOPENLINES_SESSION',
-        PROVIDER_TYPE_ID: LINEA_WHATSAPP,
-        '>=CREATED': new Date(fecha - 10 * 60_000).toISOString(),
-        '<CREATED': new Date(fecha + 3_600_000).toISOString(),
-      },
-      select: ['ID', 'OWNER_TYPE_ID', 'OWNER_ID', 'PROVIDER_PARAMS'],
-      order: { ID: 'ASC' },
-    },
-    auth,
-  );
-  // USER_CODE: "<conector>|<línea>|<teléfono o id de usuario>|<usuario de Bitrix>"
-  const a = (Array.isArray(lista) ? lista : []).find((x) => ids.includes(String(x?.PROVIDER_PARAMS?.USER_CODE ?? '').split('|')[2]));
-  if (!a) return null;
-  const tipo = String(a.OWNER_TYPE_ID) === '1' ? 'lead' : String(a.OWNER_TYPE_ID) === '2' ? 'deal' : 'otra';
-  return { tipo, id: Number(a.OWNER_ID) || 0 };
-}
-
-/**
- * El prospecto y la negociación del chat. Con la sesión: su ficha, y si es un prospecto, la negociación que salió de
- * él. Una negociación de otro embudo (en el chat del 04-12-2026 19:12, una de «Triple Certificación») no se toca.
- * Sin la sesión: el prospecto que encuentra el formulario por el teléfono, y la negociación que salió de él o, si el
- * chat se sumó a una ficha que ya existía, la abierta más reciente del contacto.
+ * El prospecto y la negociación del chat. Con la sesión (crm/sesionWhatsApp.ts; el mensaje del anuncio es el primero
+ * del chat, así que la sesión se abre con él): su ficha, y si es un prospecto, la negociación que salió de él. Una
+ * negociación de otro embudo (en el chat del 04-12-2026 19:12, una de «Triple Certificación») no se toca. Sin la
+ * sesión (por ejemplo, porque el chat siguió en una que ya estaba abierta): el prospecto que encuentra el formulario
+ * por el teléfono, y la negociación que salió de él o, si el chat se sumó a una ficha que ya existía, la abierta
+ * más reciente del contacto.
  */
 export async function fichasParaMarcar(l: LlegadaPorAnuncio, auth: Auth): Promise<{ lead: number; deal: number; ajena?: number }> {
-  const sesion = await fichaDeLaSesion(l, auth);
+  const sesion = await fichaDeLaSesion([l.telefono, l.usuario], l.fecha - 10 * 60_000, l.fecha + 3_600_000, auth);
   if (sesion?.tipo === 'deal') {
     const propia = await negociacion({ ID: sesion.id }, auth);
     return propia ? { lead: 0, deal: propia } : { lead: 0, deal: 0, ajena: sesion.id };

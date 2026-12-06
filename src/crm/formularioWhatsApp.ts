@@ -6,6 +6,7 @@ import { audit } from '../obs/audit';
 import { EMPTY_AUTH, getState, type Auth } from '../store';
 import { getJson, getJsonOrThrow, once, setJson } from '../store/kv';
 import { mergeMultifield } from './crmWrite';
+import { fichaDeLaSesion } from './sesionWhatsApp';
 
 /**
  * Formularios de WhatsApp de los anuncios de Carver → campos del CONTACTO y del PROSPECTO en Bitrix.
@@ -24,7 +25,8 @@ import { mergeMultifield } from './crmWrite';
 type Dato = 'nombre' | 'correo' | 'programa' | 'genero' | 'edad';
 type Genero = 'femenino' | 'masculino' | 'sinEspecificar';
 export type DatosFormulario = { nombre?: string; correo?: string; programa?: string; genero?: Genero; edad?: number };
-export type Formulario = { id: string; telefono: string; respuestas: Record<string, unknown>; fecha: number; anuncio?: string };
+/** `telefono`: solo dígitos, vacío si la persona no lo muestra. `usuario`: su id de WhatsApp para la empresa ("CO.1234…"). */
+export type Formulario = { id: string; telefono: string; usuario?: string; respuestas: Record<string, unknown>; fecha: number; anuncio?: string };
 
 /** `programa`: el que se guarda cuando el formulario es de un solo programa y no lo pregunta. */
 type Conectado = { nombre: string; programa?: string };
@@ -177,6 +179,26 @@ export async function fichasDelChat(telefono: string, fecha: number, auth: Auth)
   return { contacto, lead: Number(lead?.ID) || 0 };
 }
 
+/**
+ * El contacto y el prospecto del chat de quien no muestra su teléfono (usa nombre de usuario en WhatsApp): Meta
+ * manda solo su id ("CO.1234…") y ChatApp abre el chat con ese id, así que no hay teléfono con qué buscarlo. Se
+ * toma la ficha de la sesión más reciente de ese id en los tres días anteriores al formulario (seis chats de
+ * los anuncios del 04 al 06-12-2026 llegaron así). Para el prospecto rige lo mismo que en fichasDelChat.
+ */
+async function fichasDelUsuario(f: Formulario, auth: Auth): Promise<{ contacto: number; lead: number }> {
+  const sesion = await fichaDeLaSesion([f.usuario], f.fecha - 3 * DIA_MS, f.fecha + 10 * 60_000, auth, 5);
+  if (!sesion || sesion.tipo === 'otra' || !sesion.id) return { contacto: 0, lead: 0 };
+  const lista = await callCrm<any[]>(
+    `crm.${sesion.tipo}.list`,
+    { filter: { ID: sesion.id }, select: ['ID', 'CONTACT_ID', ...(sesion.tipo === 'lead' ? ['STATUS_SEMANTIC_ID', 'DATE_CREATE'] : [])] },
+    auth,
+  );
+  const ficha = Array.isArray(lista) ? lista[0] : undefined;
+  if (!ficha) return { contacto: 0, lead: 0 };
+  const vigente = sesion.tipo === 'lead' && (ficha.STATUS_SEMANTIC_ID === 'P' || Date.parse(ficha.DATE_CREATE) > f.fecha - DIA_MS);
+  return { contacto: Number(ficha.CONTACT_ID) || 0, lead: vigente ? sesion.id : 0 };
+}
+
 async function escribir(tipo: 'contact' | 'lead', id: number, datos: DatosFormulario, auth: Auth): Promise<void> {
   const c = CAMPOS[tipo];
   const fields: Record<string, unknown> = {};
@@ -206,7 +228,7 @@ async function guardar(f: Formulario, datos: DatosFormulario, formulario: string
     await pausa(ms);
     try {
       const auth = (await getState()).auth ?? EMPTY_AUTH;
-      const { contacto, lead } = await fichasDelChat(f.telefono, f.fecha, auth);
+      const { contacto, lead } = f.telefono ? await fichasDelChat(f.telefono, f.fecha, auth) : await fichasDelUsuario(f, auth);
       if (!contacto && !lead) continue;
       if (contacto) await escribir('contact', contacto, datos, auth);
       if (lead) await escribir('lead', lead, datos, auth);

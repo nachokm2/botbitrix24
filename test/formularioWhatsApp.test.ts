@@ -21,7 +21,7 @@ mock.module('../src/bitrix/client.ts', {
     callCrm: responder,
     callBitrix: async (method: string, params: any) => void avisos.push({ method, params }),
     callBitrixEnvelope: async () => ({ result: {} }),
-    callCrmEnvelope: async () => ({ result: [] }),
+    callCrmEnvelope: async (method: string, params: any) => ({ result: await responder(method, params) }),
     callWebhook: async () => ({}),
   },
 });
@@ -68,6 +68,7 @@ beforeEach(() => {
     'crm.contact.update': () => true,
     'crm.lead.get': () => ({}),
     'crm.lead.update': () => true,
+    'crm.activity.list': () => [],
   };
 });
 
@@ -214,6 +215,35 @@ test('el aviso de un formulario sin identificador no calla el de otro con otras 
   await procesarWebhook(webhook('wamid.15', { ...mba, screen_0_Pas_4: 'Chile' }), [0]);
   assert.equal(avisos.length, 2);
   assert.equal(llamadas.length, 0);
+});
+
+test('quien no muestra su teléfono (nombre de usuario) se encuentra por la sesión del chat con su id de WhatsApp', async () => {
+  // Seis chats de los anuncios del 04 al 06-12-2026 llegaron así: Meta manda from_user_id y no from.
+  const ID = 'CO.1234567890123456';
+  const w = webhook('wamid.16');
+  const m: any = w.entry[0].changes[0].value.messages[0];
+  delete m.from;
+  m.from_user_id = ID;
+  m.timestamp = String(Math.floor(Date.now() / 1000));
+  assert.deepEqual(formulariosDelWebhook(w).map((f) => [f.telefono, f.usuario]), [['', ID]]);
+  respuestas['crm.activity.list'] = () => [
+    { ID: '1', OWNER_TYPE_ID: '1', OWNER_ID: '8', PROVIDER_PARAMS: { USER_CODE: `ank_chats_app24_ca_whats_app|31|${TEL}|77` } },
+    { ID: '2', OWNER_TYPE_ID: '1', OWNER_ID: '7', PROVIDER_PARAMS: { USER_CODE: `ank_chats_app24_ca_whats_app|31|${ID}|9` } },
+  ];
+  respuestas['crm.lead.list'] = (p) => (p.filter.ID === 7 ? [{ ID: '7', CONTACT_ID: '40', STATUS_SEMANTIC_ID: 'S', DATE_CREATE: new Date().toISOString() }] : []);
+  await procesarWebhook(w, [0]);
+  assert.deepEqual([actualizaciones()[0].id, actualizaciones('lead')[0].id], [40, 7]);
+  assert.equal(actualizaciones()[0].fields.UF_CRM_64C92DE4B1334, 'Maestría en Neurodivergencia');
+  assert.equal(llamadas.some((l) => l.method === 'crm.duplicate.findbycomm'), false);
+  // La sesión se busca hacia atrás desde el formulario: el chat pudo empezar antes.
+  const filtro = llamadas.find((l) => l.method === 'crm.activity.list')!.params.filter;
+  assert.ok(Date.parse(filtro['>=CREATED']) <= Date.now() - 2 * 86_400_000);
+});
+
+test('sin teléfono ni id de usuario no hay con qué buscar la ficha', () => {
+  const w = webhook('wamid.17');
+  delete (w.entry[0].changes[0].value.messages[0] as any).from;
+  assert.deepEqual(formulariosDelWebhook(w), []);
 });
 
 test('ignora los mensajes normales', () => {

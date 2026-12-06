@@ -25,15 +25,16 @@ export function formulariosDelWebhook(body: any): Formulario[] {
         const json = m?.interactive?.type === 'nfm_reply' ? m.interactive.nfm_reply?.response_json : null;
         if (!json) continue;
         const telefono = String(m.from ?? '').replace(/\D/g, '');
+        // Quien usa nombre de usuario en WhatsApp puede llegar sin teléfono, solo con su id ("CO.1234…"): se le
+        // busca por la sesión del chat (06-12-2026).
+        const usuario = String(m.from_user_id ?? '').trim() || undefined;
         try {
           const respuestas = JSON.parse(json);
-          if (telefono && respuestas && typeof respuestas === 'object') {
+          if ((telefono || usuario) && respuestas && typeof respuestas === 'object') {
             // De qué anuncio o publicación vino, cuando Meta lo informa: "ad 1202…", "post 1222…".
             const anuncio = m.referral ? `${m.referral.source_type} ${m.referral.source_id}` : undefined;
-            out.push({ id: String(m.id), telefono, respuestas, fecha: Number(m.timestamp) * 1000 || Date.now(), anuncio });
-          }
-          // Quien usa nombre de usuario en WhatsApp puede llegar sin teléfono: no hay con qué buscarlo.
-          else log.warn('formulario de WhatsApp: respuesta sin teléfono o vacía', { id: m.id });
+            out.push({ id: String(m.id), telefono, usuario, respuestas, fecha: Number(m.timestamp) * 1000 || Date.now(), anuncio });
+          } else log.warn('formulario de WhatsApp: respuesta sin teléfono ni id de usuario, o vacía', { id: m.id });
         } catch {
           log.warn('formulario de WhatsApp: respuestas ilegibles', { id: m.id });
         }

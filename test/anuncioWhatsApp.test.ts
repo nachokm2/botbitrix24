@@ -11,17 +11,18 @@ process.env.BITRIX_EMBUDOS_PROPIOS = '73';
 
 const llamadas: Array<{ method: string; params: any }> = [];
 let respuestas: Record<string, (p: any) => any> = {};
+const responder = async (method: string, params: any) => {
+  llamadas.push({ method, params });
+  const r = respuestas[method];
+  if (!r) throw new Error(`llamada inesperada a ${method}`);
+  return r(params);
+};
 mock.module('../src/bitrix/client.ts', {
   namedExports: {
-    callCrm: async (method: string, params: any) => {
-      llamadas.push({ method, params });
-      const r = respuestas[method];
-      if (!r) throw new Error(`llamada inesperada a ${method}`);
-      return r(params);
-    },
+    callCrm: responder,
     callBitrix: async () => ({}),
     callBitrixEnvelope: async () => ({ result: {} }),
-    callCrmEnvelope: async () => ({ result: [] }),
+    callCrmEnvelope: async (method: string, params: any) => ({ result: await responder(method, params) }),
     callWebhook: async () => ({}),
   },
 });
