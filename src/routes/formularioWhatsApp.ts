@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { anotarLlegadaPorAnuncio } from '../core/botPorAnuncio';
 import { marcarAnuncio, type LlegadaPorAnuncio } from '../crm/anuncioWhatsApp';
 import { recibirFormulario, type Formulario } from '../crm/formularioWhatsApp';
 import {
@@ -123,6 +124,9 @@ function entrantes(body: any): Array<{ id: string; remitente: string; fecha: num
 }
 
 export async function procesarWebhook(body: any, esperas?: number[]): Promise<void> {
+  // Antes que nada: el primer mensaje del chat, que llega a Bitrix por ChatApp, espera este aviso para saber si el
+  // bot lo atiende (core/botPorAnuncio.ts).
+  for (const l of llegadasPorAnuncio(body)) await anotarLlegadaPorAnuncio(l);
   const comienzo = new Map<string, boolean>();
   if (body?.object === 'whatsapp_business_account') {
     for (const m of entrantes(body)) comienzo.set(m.id, await alComienzo(m.remitente, m.fecha));

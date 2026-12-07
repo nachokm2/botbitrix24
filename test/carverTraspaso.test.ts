@@ -443,3 +443,96 @@ test('con el bot apagado, el chat va al asesor de la negociación; sin uno váli
   _limpiarCacheListaBlanca();
   _vaciarCacheUsuarios();
 });
+
+// ── El bot solo para los chats de ciertos anuncios de clic a WhatsApp (07-12-2026) ─────────────────
+// Con el bot de Carver apagado, el usuario lo quiso de vuelta solo en los chats de dos conjuntos de anuncios.
+// Meta avisa del anuncio por su webhook (routes/formularioWhatsApp.ts), y el mensaje llega por ChatApp y Bitrix.
+test('con el bot apagado, atiende los chats de los anuncios de ANUNCIOS_CON_BOT y entrega los demás', async () => {
+  const { config } = await import('../src/config');
+  const { _limpiarCacheListaBlanca } = await import('../src/core/listaBlanca');
+  const { _limpiarCacheOperadores } = await import('../src/crm/operadorEnChat');
+  const { anotarLlegadaPorAnuncio } = await import('../src/core/botPorAnuncio');
+  const { setJson } = await import('../src/store/kv');
+  const antes = { lineas: config.openlinesLineasPermitidas, anuncios: config.anunciosConBot, espera: config.anunciosConBotEsperaS };
+  const CONJUNTO = '120256716704370285';
+  Object.assign(config, { openlinesLineasPermitidas: ['ninguna'], anunciosConBot: [CONJUNTO, '999'], anunciosConBotEsperaS: 0.4 });
+  // Lo que respondería la API de Meta: el anuncio es de ese conjunto (sin red: queda en la caché).
+  await setJson('meta:anuncio:120256719331230285', { anuncio: '120256719331230285', conjunto: CONJUNTO, campana: '120255095180010285' });
+  await setJson('meta:anuncio:555', { anuncio: '555', conjunto: '556', campana: '557' });
+  usuarioDelPortal = [];
+  negociacion = {};
+
+  let n = 0;
+  const chat = async (remitente: string, antesDeEsperar?: () => void) => {
+    n++;
+    _limpiarCacheListaBlanca();
+    _limpiarCacheOperadores();
+    dialogEntityId = `ank_chats_app24_ca_whats_app|31|${remitente}|805047`;
+    turnos = 0;
+    llamadas.length = 0;
+    auditorias.length = 0;
+    botMessageHandler(eventoDe(900 + n, `19000${n}`, '767389', `chat-anuncio-${n}`) as any, res);
+    antesDeEsperar?.();
+    await esperar(() => turnos > 0 || auditorias.some((a) => a.detail?.motivo === 'linea_no_permitida'));
+    return {
+      bot: turnos > 0,
+      entregado: llamadas.some((c) => /imopenlines\.bot\.session\.(operator|transfer)/.test(c.method)),
+    };
+  };
+
+  await anotarLlegadaPorAnuncio({ telefono: '573001112233', anuncio: '120256719331230285', fecha: Date.now() });
+  assert.deepEqual(await chat('573001112233'), { bot: true, entregado: false }, 'chat del conjunto de la lista: lo atiende el bot');
+  assert.ok(auditorias.some((a) => a.type === 'bot_por_anuncio' && a.detail?.conjunto === CONJUNTO));
+
+  assert.deepEqual(await chat('573004445566'), { bot: false, entregado: true }, 'sin anuncio: va a una persona, como con el bot apagado');
+
+  // El aviso de Meta llega un poco después que el mensaje de Bitrix: el primer mensaje lo espera.
+  assert.deepEqual(
+    await chat('573007778899', () => setTimeout(() => void anotarLlegadaPorAnuncio({ telefono: '573007778899', anuncio: '120256719331230285', fecha: Date.now() }), 150)),
+    { bot: true, entregado: false },
+  );
+
+  await anotarLlegadaPorAnuncio({ telefono: '573000001111', anuncio: '555', fecha: Date.now() });
+  assert.deepEqual(await chat('573000001111'), { bot: false, entregado: true }, 'anuncio de otro conjunto: va a una persona');
+
+  // Quien usa nombre de usuario no muestra el teléfono: Meta y Bitrix lo identifican por su id.
+  await anotarLlegadaPorAnuncio({ telefono: '', usuario: 'CO.1234567890123456', anuncio: '999', fecha: Date.now() });
+  assert.deepEqual(await chat('CO.1234567890123456'), { bot: true, entregado: false }, 'por id de usuario, y por id de anuncio');
+
+  // La decisión vale toda la sesión: si el aviso llega cuando el chat ya se entregó, el bot no se mete.
+  dialogEntityId = 'ank_chats_app24_ca_whats_app|31|573009990000|805047';
+  _limpiarCacheListaBlanca();
+  turnos = 0;
+  auditorias.length = 0;
+  botMessageHandler(eventoDe(990, '1909990', '767389', 'chat-anuncio-tarde') as any, res);
+  await esperar(() => auditorias.some((a) => a.detail?.motivo === 'linea_no_permitida'));
+  await anotarLlegadaPorAnuncio({ telefono: '573009990000', anuncio: '120256719331230285', fecha: Date.now() });
+  auditorias.length = 0;
+  botMessageHandler(eventoDe(991, '1909990', '767389', 'chat-anuncio-tarde') as any, res);
+  await esperar(() => auditorias.some((a) => a.detail?.motivo === 'linea_no_permitida'));
+  assert.equal(turnos, 0, 'misma sesión: sigue con la persona');
+
+  Object.assign(config, { openlinesLineasPermitidas: antes.lineas, anunciosConBot: antes.anuncios, anunciosConBotEsperaS: antes.espera });
+  dialogEntityId = '';
+  _limpiarCacheListaBlanca();
+  _limpiarCacheOperadores();
+});
+
+test('sin ANUNCIOS_CON_BOT, una línea fuera de la lista no espera ningún aviso', async () => {
+  const { config } = await import('../src/config');
+  const { _limpiarCacheListaBlanca } = await import('../src/core/listaBlanca');
+  const antes = { lineas: config.openlinesLineasPermitidas, anuncios: config.anunciosConBot };
+  Object.assign(config, { openlinesLineasPermitidas: ['ninguna'], anunciosConBot: [] });
+  _limpiarCacheListaBlanca();
+  dialogEntityId = 'ank_chats_app24_ca_whats_app|31|573001112233|805047';
+  turnos = 0;
+  auditorias.length = 0;
+  const t0 = Date.now();
+  botMessageHandler(eventoDe(995, '1909995', '767389', 'chat-sin-lista') as any, res);
+  await esperar(() => auditorias.some((a) => a.detail?.motivo === 'linea_no_permitida'));
+  assert.equal(turnos, 0);
+  assert.ok(Date.now() - t0 < 1000);
+  Object.assign(config, { openlinesLineasPermitidas: antes.lineas, anunciosConBot: antes.anuncios });
+  dialogEntityId = '';
+  _limpiarCacheListaBlanca();
+});

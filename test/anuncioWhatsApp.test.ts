@@ -244,3 +244,14 @@ test('si las fichas todavía no existen, reintenta; si nunca aparecen, queda en 
   await procesarWebhook(webhook(), [0, 0]);
   assert.deepEqual([auditorias.at(-1).type, auditorias.at(-1).detail.motivo], ['anuncio_wa_sin_marcar', 'sin_ficha']);
 });
+
+test('anota de qué anuncio llegó cada persona, por teléfono y por id de usuario, para la compuerta del bot', async () => {
+  // core/botPorAnuncio.ts lo consulta con el remitente del chat de Bitrix (07-12-2026).
+  const { getJson } = await import('../src/store/kv');
+  const w = webhook();
+  const m: any = w.entry[0].changes[0].value.messages[0];
+  m.from_user_id = 'co.9999888877776666';
+  await procesarWebhook(w, [0]);
+  assert.equal((await getJson<any>(`wa:llegada-anuncio:${TEL}`))?.anuncio, AD);
+  assert.equal((await getJson<any>('wa:llegada-anuncio:CO.9999888877776666'))?.anuncio, AD);
+});

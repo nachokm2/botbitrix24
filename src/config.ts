@@ -479,6 +479,15 @@ export const config = {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
+  // Anuncios de clic a WhatsApp cuyos chats atiende el bot aunque su línea no esté en OPENLINES_LINEAS_PERMITIDAS:
+  // ids de anuncio, de conjunto o de campaña de Meta, separados por coma. Vacía = ninguno. Pedido del usuario del
+  // 07-12-2026, con el bot de Carver apagado: que atienda solo esas campañas. Ver core/botPorAnuncio.ts.
+  anunciosConBot: (process.env.ANUNCIOS_CON_BOT ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  // Cuánto espera el primer mensaje de una sesión el aviso de Meta del anuncio, que llega por otro camino.
+  anunciosConBotEsperaS: Number(process.env.ANUNCIOS_CON_BOT_ESPERA_S ?? 20) || 0,
   // "Ritmo humano": antes de responder, el bot muestra "escribiendo…" y espera un tiempo ALEATORIO en
   // [min, max] segundos, para que no parezca un bot que contesta al instante. max<=0 lo desactiva
   // (responde de inmediato, como antes). Ver core/ritmoHumano.ts.

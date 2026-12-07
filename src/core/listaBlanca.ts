@@ -22,9 +22,9 @@ const CACHE_MS = 10 * 60_000;
  *  (ej. "ank_chats_app24_ca_whats_app|31|56923883848|805047"). Se cachea el parseo completo para no
  *  consultar a Bitrix una vez por mensaje; lo usan la lista blanca (teléfono) y la compuerta de líneas
  *  (routes/botEvents.ts). */
-type EntidadChat = { connector: string | null; linea: string | null; telefono: string | null };
+type EntidadChat = { connector: string | null; linea: string | null; telefono: string | null; remitente: string | null };
 const cache = new Map<string, { datos: EntidadChat; hasta: number }>();
-const VACIO: EntidadChat = { connector: null, linea: null, telefono: null };
+const VACIO: EntidadChat = { connector: null, linea: null, telefono: null, remitente: null };
 
 /** Solo dígitos, para comparar "+56 9 2388 3848" con "56923883848". */
 const soloDigitos = (s: string) => String(s ?? '').replace(/\D/g, '');
@@ -54,6 +54,7 @@ async function entidadDelChat(chatId: string | number | undefined, auth: Auth): 
       connector: partes[0] || null,
       linea: partes.length >= 2 ? partes[1] || null : null,
       telefono: partes.length >= 3 ? soloDigitos(partes[2]) || null : null,
+      remitente: partes.length >= 3 ? normalizarRemitente(partes[2]) || null : null,
     };
     cache.set(clave, { datos, hasta: ahora + CACHE_MS });
     return datos;
@@ -66,6 +67,20 @@ async function entidadDelChat(chatId: string | number | undefined, auth: Auth): 
 /** El teléfono desde el que escribe la persona, leído del propio chat de Open Lines. */
 export async function telefonoDelChat(chatId: string | number | undefined, auth: Auth): Promise<string | null> {
   return (await entidadDelChat(chatId, auth)).telefono;
+}
+
+/**
+ * Quién escribe, tal como lo identifica WhatsApp: el teléfono (solo dígitos) o, si la persona usa nombre de usuario y no
+ * muestra el número, su id para la empresa ("CO.1234…"). `telefonoDelChat` no sirve para ese caso: se queda con los
+ * dígitos del id. El mismo formato que guarda core/botPorAnuncio.ts al recibir el aviso de Meta.
+ */
+export function normalizarRemitente(id: string | null | undefined): string {
+  const s = String(id ?? '').trim();
+  return /^\+?[\d\s()-]+$/.test(s) ? soloDigitos(s) : s.toUpperCase();
+}
+
+export async function remitenteDelChat(chatId: string | number | undefined, auth: Auth): Promise<string | null> {
+  return (await entidadDelChat(chatId, auth)).remitente;
 }
 
 /** El conector del chat (p. ej. "ank_chats_app24_ca_whats_app" o "livechat"). null si no se pudo leer. */

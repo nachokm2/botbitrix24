@@ -21,6 +21,7 @@ import { esAsesorValido } from '../crm/equipo';
 import { asesoresDisponibles, motivoHorario } from '../core/horarioAsesores';
 import { hayOperadorEnElChat } from '../crm/operadorEnChat';
 import { listaBlancaActiva, puedeResponder, lineaDelChat, telefonoDelChat } from '../core/listaBlanca';
+import { atiendePorAnuncio } from '../core/botPorAnuncio';
 import { fichaSiEsInternacional, perfilInternacional, urlsDeLaFicha, urlsPermitidasInternacional } from '../core/internacional';
 import { atenderMensajeDelEquipo } from '../ai/asistenteEquipo';
 import {
@@ -188,18 +189,22 @@ async function handle(req: Request) {
   // config de Bitrix (p. ej. Carver solo en la 93; deja de atender WhatsApp línea 31). Vacía = sin
   // restricción (Postgrados). Fail-closed: si no se puede determinar la línea, no responde; la lista
   // existe justamente para restringir, y mejor un silencio de más que atender un canal que no debía.
+  // Sesión de Open Lines del mensaje: un traspaso a una persona vale mientras dure ESTA sesión.
+  const sesion = sesionOpenLines(params.CHAT_ENTITY_DATA_1 ?? params?.CHAT?.CHAT_ENTITY_DATA_1);
+
   if (config.openlinesLineasPermitidas.length) {
     const linea = await lineaDelChat(chatId, auth);
-    if (!linea || !config.openlinesLineasPermitidas.includes(linea)) {
+    const enLaLista = !!linea && config.openlinesLineasPermitidas.includes(linea);
+    // Fuera de la lista, el bot igual atiende los chats de los anuncios de ANUNCIOS_CON_BOT (07-12-2026).
+    if (!enLaLista && !(await atiendePorAnuncio({ dialogId, sesion, chatId, auth }))) {
       // Callar no basta. Si Bitrix tiene el bot asignado a esa línea con "No transferir", nadie más
       // recibe el chat y el cliente le escribe al vacío: el 31-10-2026 alguien mandó cuatro "Hola"
       // sin respuesta (chat 1517289). Se entrega una vez por sesión: al asesor de la negociación y, si
       // no hay uno que pueda atender, a la cola. Con todo a la cola, los chats le llegaban a una sola
       // persona que los repartía a mano (03-12-2026, con el bot de Carver apagado).
-      const ses = sesionOpenLines(params.CHAT_ENTITY_DATA_1 ?? params?.CHAT?.CHAT_ENTITY_DATA_1);
       let entregada = false;
       let destino: 'persona' | 'cola' | null = null;
-      if (chatId && (await once(`entrega:linea:${dialogId}:${ses ?? '-'}`, 24 * 3600))) {
+      if (chatId && (await once(`entrega:linea:${dialogId}:${sesion ?? '-'}`, 24 * 3600))) {
         try {
           const asesor = await asesorDelChat(await resolveAllEntities(params, chatId, auth), auth);
           destino = await entregarSesion(chatId, asesor, auth);
@@ -213,9 +218,6 @@ async function handle(req: Request) {
       return log.info('botMessage: línea fuera de la lista permitida; bot en silencio', { dialogId, chatId, linea, entregada, destino });
     }
   }
-
-  // Sesión de Open Lines del mensaje: un traspaso a una persona vale mientras dure ESTA sesión.
-  const sesion = sesionOpenLines(params.CHAT_ENTITY_DATA_1 ?? params?.CHAT?.CHAT_ENTITY_DATA_1);
 
   // ── El bot solo responde al CLIENTE; si interviene un operador, se calla (humano a cargo) ──
   const fromUser = String(fromUserId ?? '');
