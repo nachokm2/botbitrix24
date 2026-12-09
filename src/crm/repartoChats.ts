@@ -280,6 +280,36 @@ export async function aplicarReparto(
   return { movidos, fallos };
 }
 
+/**
+ * ?tomar=<chat>,<chat>: el usuario del webhook se queda con esos chats (imopenlines.session.intercept).
+ * No sirve operator.transfer: Bitrix no deja transferirse un chat a uno mismo. Lo pidió el usuario el
+ * 09-12-2026 para los chats de India, que eran suyos en el CRM y habían quedado con la coordinadora.
+ */
+async function tomarChats(lista: string, auth: Auth) {
+  const yo = Number((await callCrm<any>('user.current', {}, auth).catch(() => null))?.ID ?? 0);
+  const chats = lista
+    .split(',')
+    .map((x) => Number(x.replace(/\D/g, '')))
+    .filter(Boolean)
+    .slice(0, 50);
+  const resultado: Array<{ chatId: number; ok: boolean; quedoCon?: number; error?: string }> = [];
+  for (const chatId of chats) {
+    try {
+      await callCrm('imopenlines.session.intercept', { CHAT_ID: chatId }, auth).catch(() =>
+        callCrm('imopenlines.operator.answer', { CHAT_ID: chatId }, auth),
+      );
+      await esperar(PAUSA_MS);
+      const d = await callCrm<any>('imopenlines.dialog.get', { CHAT_ID: chatId }, auth).catch(() => null);
+      const quedoCon = await quienLaTiene(chatId, Number(d?.owner ?? 0), auth).catch(() => 0);
+      resultado.push({ chatId, ok: !!yo && quedoCon === yo, quedoCon });
+    } catch (e) {
+      resultado.push({ chatId, ok: false, error: String(e).slice(0, 200) });
+    }
+  }
+  log.info('reparto de chats: tomados por el usuario del webhook', { yo, ok: resultado.filter((r) => r.ok).length, total: resultado.length });
+  return { ok: true, yo, resultado };
+}
+
 const CLAVE_RESULTADO = 'reparto:chats:ultimo';
 let enCurso = false;
 
@@ -299,6 +329,7 @@ export async function repartirChatsManual(req: Request, res: Response) {
   const st = await getState();
   const auth = st.installAuth ?? st.auth;
   if (!auth) return res.status(400).json({ ok: false, error: 'Sin auth de Bitrix' });
+  if (req.query.tomar) return res.json(await tomarChats(String(req.query.tomar), auth));
   const operador = Number(req.query.operador ?? config.derivarATodo) || 0;
   if (!operador) return res.status(400).json({ ok: false, error: 'Falta ?operador= (o BITRIX_DERIVAR_A)' });
   const lineas = String(req.query.lineas ?? '31,93')
