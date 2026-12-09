@@ -286,7 +286,8 @@ export async function aplicarReparto(
  * 09-12-2026 para los chats de India, que eran suyos en el CRM y habían quedado con la coordinadora.
  */
 async function tomarChats(lista: string, auth: Auth) {
-  const yo = Number((await callCrm<any>('user.current', {}, auth).catch(() => null))?.ID ?? 0);
+  // Con el token de la app (el del instalador): el webhook no tiene permiso de Open Lines.
+  const yo = Number((await callBitrix<any>('user.current', {}, auth).catch(() => null))?.ID ?? 0);
   const chats = lista
     .split(',')
     .map((x) => Number(x.replace(/\D/g, '')))
@@ -295,11 +296,11 @@ async function tomarChats(lista: string, auth: Auth) {
   const resultado: Array<{ chatId: number; ok: boolean; quedoCon?: number; error?: string }> = [];
   for (const chatId of chats) {
     try {
-      await callCrm('imopenlines.session.intercept', { CHAT_ID: chatId }, auth).catch(() =>
-        callCrm('imopenlines.operator.answer', { CHAT_ID: chatId }, auth),
+      await callBitrix('imopenlines.session.intercept', { CHAT_ID: chatId }, auth).catch(() =>
+        callBitrix('imopenlines.operator.answer', { CHAT_ID: chatId }, auth),
       );
       await esperar(PAUSA_MS);
-      const d = await callCrm<any>('imopenlines.dialog.get', { CHAT_ID: chatId }, auth).catch(() => null);
+      const d = await callBitrix<any>('imopenlines.dialog.get', { CHAT_ID: chatId }, auth).catch(() => null);
       const quedoCon = await quienLaTiene(chatId, Number(d?.owner ?? 0), auth).catch(() => 0);
       resultado.push({ chatId, ok: !!yo && quedoCon === yo, quedoCon });
     } catch (e) {
