@@ -109,8 +109,14 @@ export function referenciaPreciosCarver(): string {
  *  `incluirCostosAdicionales` lo decide el código según lo que preguntó el cliente (ver
  *  core/guardRespuesta.ts:preguntaPorCostosAdicionales), no el modelo. Antes los costos que no están
  *  en el arancel venían en TODA cotización, y el modelo terminaba nombrando el fee de titulación
- *  (USD 125) en cada respuesta de precio aunque nadie lo hubiera preguntado (hallazgo 5). */
-export function buscarCondicionesCarver(programa?: string, opts: { incluirCostosAdicionales?: boolean } = {}) {
+ *  (USD 125) en cada respuesta de precio aunque nadie lo hubiera preguntado (hallazgo 5).
+ *
+ *  `telefono` es el WhatsApp de la persona: decide a qué moneda se convierte (ver
+ *  core/tipoCambio.ts:origenDelTelefono). Sin él se ofrecen todas y el bot debe preguntar el país. */
+export function buscarCondicionesCarver(
+  programa?: string,
+  opts: { incluirCostosAdicionales?: boolean; telefono?: string | null } = {},
+) {
   if (!programa || !programa.trim()) {
     return {
       encontrado: false as const,
@@ -234,7 +240,7 @@ export function buscarCondicionesCarver(programa?: string, opts: { incluirCostos
       // El contado de una licenciatura se paga por año. Sin el monto anual, el bot convertía el total
       // y lo presentaba como anual: «$7.574.000 COP al año» eran los cuatro años (chat 1583117).
       contadoPorAnio: p.contado?.anios && p.contado.anios > 1 ? p.contado.porAnio : undefined,
-    }),
+    }, { telefono: opts.telefono }),
     nota: `${avisoCupos ? avisoCupos + ' ' : ''}La ${BECA_CARVER} (${p.becaPct}%) puedes ofrecerla directamente. Cuando pregunten por el valor, parte por las mensualidades y ofrece el semestral y el contado; si piden todas las opciones, o una de esas dos, dalas en ese turno.`,
   };
 }

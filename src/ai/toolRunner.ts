@@ -2,7 +2,8 @@ import { consultarProgramas, detallePrograma } from '../core/catalogTool';
 import { buscarCondiciones } from '../core/condicionesComerciales';
 import { conAvisoDeVigencia } from '../core/vigencia';
 import type { AgentContext } from '../core/channel';
-import { actualizarDatosCliente, obtenerContextoLlamada } from '../crm/crmWrite';
+import { actualizarDatosCliente, obtenerContextoLlamada, registrarOtraPersona } from '../crm/crmWrite';
+import { separarDatosDeOtraPersona, hayDatosPropios } from '../core/datosDeOtraPersona';
 import { getDealAsesores } from '../crm/directory';
 import { asignarAsesorPorTurno, derivarAResponsableFijo } from '../crm/asignacionAsesores';
 import { destinoDelChat } from '../crm/entregaChat';
@@ -151,6 +152,9 @@ export async function executeTool(name: string, input: any, ctx: AgentContext): 
         // preguntó explícitamente: lo decide el código con su mensaje, no el modelo (hallazgo 5).
         const r = buscarCondiciones(input?.programa, input?.sede, {
           incluirCostosAdicionales: preguntaPorCostosAdicionales(ctx.ultimoMensajeCliente ?? ''),
+          // El país sale del WhatsApp de la persona: sin él, el bot elegía la moneda y a dos
+          // colombianos les dio pesos chilenos (ver core/tipoCambio.ts).
+          telefono: ctx.datosConocidos?.telefono ?? ctx.phone,
         });
         void seguirProgramaDeInteres(r, ctx);
         // Si la planilla ya caducó, el precio sale igual pero marcado como referencia (ver
@@ -159,7 +163,22 @@ export async function executeTool(name: string, input: any, ctx: AgentContext): 
       }
 
       case 'registrar_interes_crm': {
-        const r = await actualizarDatosCliente(ctx.crmEntities, ctx.chatId, input ?? {}, ctx.auth);
+        // Los datos de otra persona (a quien quiere inscribir, un familiar) van a una nota y no a la
+        // ficha de quien escribe: a un cliente le cambió el nombre por el de su referida (08-12-2026).
+        const { propios, otra, inferida } = separarDatosDeOtraPersona(input, ctx.datosConocidos?.nombre);
+        let r: { ok: boolean; actualizado: string[]; error?: string } = { ok: true, actualizado: [] };
+        if (otra) {
+          r = await registrarOtraPersona(ctx.crmEntities, ctx.chatId, otra, ctx.auth);
+          await audit({
+            type: 'datos_de_otra_persona',
+            dialogId: ctx.conversationId,
+            detail: { inferida, campos: Object.keys(otra), ok: r.ok },
+          }).catch(() => {});
+        }
+        if (r.ok && (!otra || hayDatosPropios(propios))) {
+          const propia = await actualizarDatosCliente(ctx.crmEntities, ctx.chatId, propios, ctx.auth);
+          r = { ok: propia.ok, actualizado: [...new Set([...r.actualizado, ...propia.actualizado])], error: propia.error };
+        }
         if (!r.ok) {
           // Bitrix no respondió: el bot no puede decir que el dato "quedó registrado" (escenario de
           // la auditoría de Carver con el CRM caído). La regla además se impone en el guardián.
@@ -174,12 +193,12 @@ export async function executeTool(name: string, input: any, ctx: AgentContext): 
         }
         log.info('tool registrar_interes_crm', { actualizado: r.actualizado });
         // Modo internacional: quien deja su correo es un interesado, y se avisa en el momento (17-11-2026).
-        if (ctx.internacional && input?.email) {
+        if (ctx.internacional && propios.email) {
           void avisarInteresado(
             {
               dialogId: ctx.conversationId,
               motivo: 'correo',
-              nombre: String(input?.nombre ?? '').trim() || ctx.datosConocidos?.nombre,
+              nombre: String(propios.nombre ?? '').trim() || ctx.datosConocidos?.nombre,
               dealId: ctx.crmEntities?.deal,
               mensajeCliente: ctx.ultimoMensajeCliente,
               botId: ctx.botId,
@@ -187,7 +206,15 @@ export async function executeTool(name: string, input: any, ctx: AgentContext): 
             ctx.auth,
           ).catch(() => {});
         }
-        return { ok: true, actualizado: r.actualizado };
+        return otra
+          ? {
+              ok: true,
+              actualizado: r.actualizado,
+              otraPersona:
+                'Los datos de la otra persona quedaron en una nota de la ficha del cliente; su nombre y su correo no cambiaron. ' +
+                'Puedes decirle que la dejaste anotada, sin prometer que alguien la contactará.',
+            }
+          : { ok: true, actualizado: r.actualizado };
       }
 
       case 'registrar_documento_identidad': {

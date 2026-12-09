@@ -17,6 +17,7 @@ mock.module('../src/crm/crmWrite.ts', {
       return { ok: true, actualizado: ['deal#1'] };
     },
     obtenerContextoLlamada: async () => ({}),
+    registrarOtraPersona: async () => ({ ok: true, actualizado: [] }),
   },
 });
 

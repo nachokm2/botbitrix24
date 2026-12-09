@@ -142,11 +142,14 @@ function describir(nombre: string, input: any, r: any): string {
         ? `Pidió el enlace de pago de ${r.programa} (${input?.concepto}): ${r.medio === 'paypal' ? 'PayPal' : 'Flywire'} por USD ${r.montoUsd}.`
         : `Pidió un enlace de pago, sin resultado (${r?.motivo}).`;
     case 'registrar_interes_crm': {
-      const datos = Object.entries(input ?? {})
+      const { otra_persona: otra, ...propios } = input ?? {};
+      const datos = Object.entries(propios)
         .filter(([, v]) => v)
         .map(([k, v]) => `${CAMPOS_CRM[k] ?? k.replace(/_/g, ' ')}: ${v}`)
         .join(', ');
-      return `Registraría en el CRM${datos ? ` — ${datos}` : ''}.`;
+      const deOtra = otra && typeof otra === 'object' ? [otra.nombre, otra.apellido].filter(Boolean).join(' ') || 'otra persona' : '';
+      const tercero = deOtra ? ` Anotaría a ${deOtra} en una nota, sin cambiar la ficha del cliente.` : '';
+      return datos || !tercero ? `Registraría en el CRM${datos ? ` — ${datos}` : ''}.${tercero}` : tercero.trim();
     }
     case 'registrar_ficha_postulacion_completada':
       return 'Movería la negociación a «Pendiente de Firma»: la persona dice que completó la ficha de postulación.';

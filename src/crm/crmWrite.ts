@@ -15,6 +15,7 @@ import { asignarAsesorPorTurno, olvidarNoPiloto } from './asignacionAsesores';
 import { getDealInfo, getUsuarios } from './directory';
 import { once } from '../store/kv';
 import { estaCerrada, etapaMovidaPorPersona } from './etapas';
+import type { OtraPersona } from '../core/datosDeOtraPersona';
 
 // Escrituras al CRM: creación/actualización de contacto/lead/deal, notas de timeline,
 // persistencia del scoring y lectura del teléfono del cliente.
@@ -569,6 +570,60 @@ export async function actualizarDatosCliente(
     }
   }
 
+  return { ok: actualizado.length > 0, actualizado };
+}
+
+/** Texto de la nota con los datos de otra persona (ver registrarOtraPersona). */
+export function notaOtraPersona(o: OtraPersona): string {
+  return (
+    '👥 Otra persona interesada — datos que dio el cliente en el chat. NO son los de esta ficha.\n' +
+    [
+      o.nombre || o.apellido ? `Nombre: ${[o.nombre, o.apellido].filter(Boolean).join(' ')}` : '',
+      o.relacion ? `Relación con el cliente: ${o.relacion}` : '',
+      o.email ? `Email: ${o.email}` : '',
+      o.telefono ? `Teléfono: ${o.telefono}` : '',
+      o.programa_interes ? `Programa de interés: ${o.programa_interes}` : '',
+      o.comentario ? `Nota: ${o.comentario}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+  );
+}
+
+/**
+ * Deja los datos de OTRA persona (alguien a quien el cliente quiere inscribir, un familiar, un
+ * referido) como nota en la ficha del chat, sin tocar su nombre, correo ni teléfono. Antes iban por
+ * actualizarDatosCliente y la ficha del cliente pasaba a llamarse como el tercero
+ * (08-12-2026). Ver core/datosDeOtraPersona.ts.
+ */
+export async function registrarOtraPersona(
+  entities: CrmEntities,
+  chatId: any,
+  otra: OtraPersona,
+  auth: Auth,
+): Promise<{ ok: boolean; actualizado: string[]; error?: string }> {
+  let e = entities;
+  if (!e.lead && !e.contact && !e.deal) {
+    // La ficha que se crea es la de quien escribe: sin los datos del tercero.
+    const creado = await ensureLeadForChat(chatId, auth);
+    if (creado) e = { [creado.type]: creado.id };
+  }
+  const destinos: CrmEntity[] = [];
+  if (e.contact) destinos.push({ type: 'contact', id: e.contact });
+  if (e.deal && (await esEmbudoPropio(e.deal, auth))) destinos.push({ type: 'deal', id: e.deal });
+  if (e.lead && !e.contact && !e.deal) destinos.push({ type: 'lead', id: e.lead });
+  if (!destinos.length) return { ok: false, actualizado: [], error: 'No se pudo determinar ni crear la entidad CRM' };
+
+  const COMMENT = notaOtraPersona(otra);
+  const actualizado: string[] = [];
+  for (const d of destinos) {
+    try {
+      await callCrm('crm.timeline.comment.add', { fields: { ENTITY_ID: d.id, ENTITY_TYPE: d.type, COMMENT } }, auth);
+      actualizado.push(`${d.type}#${d.id}`);
+    } catch (err) {
+      log.warn('nota de otra persona falló', { err: String(err), entidad: `${d.type}#${d.id}` });
+    }
+  }
   return { ok: actualizado.length > 0, actualizado };
 }
 

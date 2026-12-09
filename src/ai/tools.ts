@@ -279,12 +279,15 @@ export const tools = [
       'Guarda/actualiza en el CRM los datos del cliente que vayas capturando: actualiza el CONTACTO ' +
       '(nombre, apellido, email, teléfono) y el DEAL (programa de interés) vinculados a la conversación, y deja ' +
       'una nota. Llámala apenas tengas datos nuevos (no esperes a tenerlos todos); puedes llamarla varias veces ' +
-      'a medida que el cliente los entrega. El email y el teléfono se agregan a la ficha sin borrar los existentes.',
+      'a medida que el cliente los entrega. El email y el teléfono se agregan a la ficha sin borrar los existentes. ' +
+      'nombre, apellido, email y teléfono son SIEMPRE de la persona que te escribe: si te da los de OTRA persona ' +
+      '(alguien a quien quiere inscribir, un familiar, un referido), van en otra_persona, nunca en esos campos — ' +
+      'si no, la ficha del cliente queda con el nombre del otro.',
     input_schema: {
       type: 'object',
       properties: {
-        nombre: { type: 'string' },
-        apellido: { type: 'string' },
+        nombre: { type: 'string', description: 'Nombre de la persona que te escribe (nunca el de otra).' },
+        apellido: { type: 'string', description: 'Apellido de la persona que te escribe (nunca el de otra).' },
         email: { type: 'string', description: 'Correo electrónico del cliente; se agrega/actualiza en su contacto.' },
         telefono: {
           type: 'string',
@@ -304,6 +307,21 @@ export const tools = [
             '(se sobrescribe el campo en el CRM). Usa el nombre exacto del catálogo cuando lo tengas.',
         },
         comentario: { type: 'string' },
+        otra_persona: {
+          type: 'object',
+          description:
+            'Datos de OTRA persona que te da el cliente: alguien a quien quiere inscribir, un familiar, un referido. ' +
+            'Quedan como nota en la ficha del cliente, sin cambiar su nombre ni su correo.',
+          properties: {
+            nombre: { type: 'string' },
+            apellido: { type: 'string' },
+            email: { type: 'string' },
+            telefono: { type: 'string' },
+            relacion: { type: 'string', description: 'Qué es del cliente: «su esposa», «una compañera de trabajo», «referido»…' },
+            programa_interes: { type: 'string', description: 'Programa que le interesa a esa persona, si se sabe.' },
+            comentario: { type: 'string' },
+          },
+        },
       },
       required: [],
     },
