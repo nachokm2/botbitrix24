@@ -320,6 +320,102 @@ async function tomarChats(lista: string, auth: Auth) {
   return { ok: true, yo, resultado };
 }
 
+/** La negociación de Carver más útil de un contacto: la abierta más nueva y, si no hay, la más nueva. */
+async function negociacionDelContacto(contacto: number, auth: Auth): Promise<{ id: number; asignado: number; abierta: boolean } | null> {
+  if (!contacto || !config.embudosPropios.length) return null;
+  const r = await callCrm<any[]>(
+    'crm.deal.list',
+    { filter: { CONTACT_ID: contacto, CATEGORY_ID: config.embudosPropios }, select: ['ID', 'ASSIGNED_BY_ID', 'CLOSED'], order: { ID: 'DESC' } },
+    auth,
+  );
+  const lista = Array.isArray(r) ? r : [];
+  const d = lista.find((x) => x?.CLOSED !== 'Y') ?? lista[0];
+  return d?.ID ? { id: Number(d.ID), asignado: Number(d.ASSIGNED_BY_ID ?? 0), abierta: d.CLOSED !== 'Y' } : null;
+}
+
+/** Contactos posibles de un chat: el vinculado al chat, el del lead o la negociación, y los de su teléfono. */
+async function contactosDelChat(dialogo: any, auth: Auth): Promise<number[]> {
+  const ids = new Set<number>();
+  const partes = String(dialogo?.entity_data_2 ?? dialogo?.entityData2 ?? '').split('|');
+  const de = (tipo: string) => Number(partes[partes.indexOf(tipo) + 1] ?? 0) || 0;
+  if (de('CONTACT')) ids.add(de('CONTACT'));
+  for (const [tipo, metodo] of [['LEAD', 'crm.lead.get'], ['DEAL', 'crm.deal.get']] as const) {
+    if (!de(tipo)) continue;
+    const e = await callCrm<any>(metodo, { id: de(tipo) }, auth).catch(() => null);
+    if (Number(e?.CONTACT_ID ?? 0)) ids.add(Number(e.CONTACT_ID));
+  }
+  // Por teléfono, si el chat lo trae («conector|línea|teléfono|usuario»).
+  const telefono = String(dialogo?.entity_id ?? dialogo?.entityId ?? '').split('|')[2] ?? '';
+  if (/^\d{8,}$/.test(telefono)) {
+    const r = await callCrm<any>('crm.duplicate.findbycomm', { type: 'PHONE', values: [`+${telefono}`], entity_type: 'CONTACT' }, auth).catch(() => null);
+    for (const id of r?.CONTACT ?? []) ids.add(Number(id));
+  }
+  return [...ids].filter(Boolean);
+}
+
+/**
+ * ?chats=<chat>,<chat>[&ejecutar=1]: reparte chats puntuales que tiene la coordinadora buscando la
+ * negociación de Carver por el contacto (el del chat, el del lead o la negociación, o el de su
+ * teléfono). Son los que el reparto general dejó con ella por no encontrarle negociación: un lead que
+ * nunca se convirtió, o una negociación de otro embudo, cuando la persona sí tiene una de Carver
+ * (usuario, 09-12-2026). Mismas reglas: quien trabajó el chat se queda con el chat y la negociación;
+ * si nadie, el dueño de la negociación.
+ */
+async function repartirChatsPuntuales(lista: string, operador: number, ejecutar: boolean, auth: Auth) {
+  const chats = lista
+    .split(',')
+    .map((x) => Number(x.replace(/\D/g, '')))
+    .filter(Boolean)
+    .slice(0, 200);
+  const mover: ChatARepartir[] = [];
+  const quedan: ChatQueQueda[] = [];
+  for (const chatId of chats) {
+    try {
+      const d = await conReintentos(() => callBitrix<any>('imopenlines.dialog.get', { CHAT_ID: chatId }, auth));
+      const owner = Number(d?.owner ?? 0);
+      const sesion = Number(String(d?.entity_data_1 ?? d?.entityData1 ?? '').split('|')[5] ?? 0);
+      const mensajes = await conReintentos(() => mensajesDelChat(chatId, auth));
+      const tiene = owner || (ultimaAsignacion(mensajes) ?? 0);
+      if (tiene !== operador) {
+        quedan.push({ chatId, sesion, entidad: '-', motivo: `ya no lo tiene la coordinadora (lo tiene ${tiene || 'la cola'})` });
+        continue;
+      }
+      let neg: { id: number; asignado: number; abierta: boolean } | null = null;
+      for (const c of await contactosDelChat(d, auth)) {
+        neg = await negociacionDelContacto(c, auth);
+        if (neg) break;
+      }
+      if (!neg) {
+        quedan.push({ chatId, sesion, entidad: '-', motivo: 'tampoco hay negociación de Carver por el contacto' });
+        continue;
+      }
+      const entidad = `deal#${neg.id}`;
+      const dueno = await asesorDelChat({ deal: neg.id }, auth);
+      const trabajo = await quienLoTrabajo(mensajes, operador, auth);
+      if (trabajo) {
+        mover.push({
+          chatId,
+          sesion,
+          entidad,
+          asesor: trabajo,
+          porque: 'trabajó el chat',
+          ...(neg.abierta && neg.asignado !== trabajo ? { negociacion: { id: neg.id, anterior: neg.asignado } } : {}),
+        });
+      } else if (dueno && dueno !== operador) {
+        mover.push({ chatId, sesion, entidad, asesor: dueno, porque: 'dueño de la negociación' });
+      } else {
+        quedan.push({ chatId, sesion, entidad, motivo: 'sin asesor vigente en la negociación' });
+      }
+    } catch (e) {
+      quedan.push({ chatId, sesion: 0, entidad: '-', motivo: `error: ${String(e).slice(0, 150)}` });
+    }
+  }
+  const porAsesor = mover.reduce<Record<number, number>>((a, c) => ((a[c.asesor] = (a[c.asesor] ?? 0) + 1), a), {});
+  if (!ejecutar) return { ok: true, simulacion: true, mover, quedan, porAsesor };
+  const r = await aplicarReparto(auth, mover);
+  return { ok: true, simulacion: false, porAsesor, movidos: r.movidos.length, fallos: r.fallos, quedan, reversa: r.movidos };
+}
+
 const CLAVE_RESULTADO = 'reparto:chats:ultimo';
 let enCurso = false;
 
@@ -340,6 +436,12 @@ export async function repartirChatsManual(req: Request, res: Response) {
   const auth = st.installAuth ?? st.auth;
   if (!auth) return res.status(400).json({ ok: false, error: 'Sin auth de Bitrix' });
   if (req.query.tomar) return res.json(await tomarChats(String(req.query.tomar), auth));
+  if (req.query.chats) {
+    const op = Number(req.query.operador ?? config.derivarATodo) || 0;
+    const r = await repartirChatsPuntuales(String(req.query.chats), op, String(req.query.ejecutar ?? '') === '1', auth);
+    await setJson('reparto:chats:puntuales', { fin: new Date().toISOString(), ...r }, 7 * 24 * 3600).catch(() => {});
+    return res.json(r);
+  }
   const operador = Number(req.query.operador ?? config.derivarATodo) || 0;
   if (!operador) return res.status(400).json({ ok: false, error: 'Falta ?operador= (o BITRIX_DERIVAR_A)' });
   const lineas = String(req.query.lineas ?? '31,93')
