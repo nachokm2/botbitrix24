@@ -23,12 +23,24 @@ const actividades = [
   { ID: '503', CREATED: HOY, ASSOCIATED_ENTITY_ID: '503', OWNER_TYPE_ID: '2', OWNER_ID: '9003', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57302|3' } },
   { ID: '504', CREATED: HOY, ASSOCIATED_ENTITY_ID: '504', OWNER_TYPE_ID: '2', OWNER_ID: '9004', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57303|4' } },
   { ID: '505', CREATED: HOY, ASSOCIATED_ENTITY_ID: '505', OWNER_TYPE_ID: '2', OWNER_ID: '9005', PROVIDER_PARAMS: { USER_CODE: 'ank|7|56900|5' } },
+  // Asignadas pero sin abrir (owner 0): una a la coordinadora, otra a toda la cola.
+  { ID: '506', CREATED: HOY, ASSOCIATED_ENTITY_ID: '506', OWNER_TYPE_ID: '2', OWNER_ID: '9006', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57304|6' } },
+  { ID: '507', CREATED: HOY, ASSOCIATED_ENTITY_ID: '507', OWNER_TYPE_ID: '2', OWNER_ID: '9001', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57305|7' } },
 ];
-const dueno: Record<number, number> = { 501: COORDINADORA, 502: COORDINADORA, 503: COORDINADORA, 504: 668179, 505: COORDINADORA };
+const dueno: Record<number, number> = { 501: COORDINADORA, 502: COORDINADORA, 503: COORDINADORA, 504: 668179, 505: COORDINADORA, 506: 0, 507: 0 };
+const mensajes: Record<number, Array<{ id: number; text: string }>> = {
+  100506: [
+    { id: 1, text: 'Consulta asignada a [USER=800185 REPLACE]Carver University[/USER]' },
+    { id: 2, text: 'Se eliminó la conversación del agente porque el agente fue eliminado del canal abierto' },
+    { id: 3, text: 'Consulta asignada a [USER=62741 REPLACE]Danna Verdugo[/USER]' },
+  ],
+  100507: [{ id: 5, text: 'Consulta asignada a todos los agentes en la cola' }],
+};
 const deals: Record<number, any> = {
   9001: { CATEGORY_ID: '73', ASSIGNED_BY_ID: '733675' },
   9003: { CATEGORY_ID: '73', ASSIGNED_BY_ID: String(COORDINADORA) },
   9004: { CATEGORY_ID: '73', ASSIGNED_BY_ID: '668179' },
+  9006: { CATEGORY_ID: '73', ASSIGNED_BY_ID: '733675' },
 };
 const usuarios: Record<number, any> = {
   733675: { ID: '733675', NAME: 'Asesora', LAST_NAME: 'Uno', ACTIVE: true, UF_DEPARTMENT: [511] },
@@ -46,9 +58,12 @@ async function crm(method: string, params: any) {
   if (method === 'imopenlines.operator.transfer') {
     if (transferenciaFalla) throw new Error('OPERATOR_WRONG');
     const s = Number(params.CHAT_ID) - 100000;
-    dueno[s] = Number(params.TRANSFER_ID);
+    // Una sin abrir sigue sin abrir: lo que cambia es el aviso de a quién se transfirió.
+    if (dueno[s]) dueno[s] = Number(params.TRANSFER_ID);
+    else (mensajes[Number(params.CHAT_ID)] ??= []).push({ id: 99, text: `[USER=1 REPLACE]Admin[/USER] conversación transferida a [USER=${params.TRANSFER_ID} REPLACE]X[/USER]` });
     return true;
   }
+  if (method === 'im.dialog.messages.get') return { messages: mensajes[Number(String(params.DIALOG_ID).replace('chat', ''))] ?? [] };
   if (method === 'crm.deal.get') return deals[params.id] ?? {};
   // La negociación que salió del lead 7002, a nombre de un asesor.
   if (method === 'crm.deal.list') return params.filter?.LEAD_ID === 7002 ? [{ ID: '9002', CATEGORY_ID: '73', ASSIGNED_BY_ID: '829733' }] : [];
@@ -70,7 +85,7 @@ mock.module('../src/bitrix/client.ts', {
 });
 mock.module('../src/obs/audit.ts', { namedExports: { audit: async () => {} } });
 
-const { planDeReparto, aplicarReparto, lineaDeUserCode } = await import('../src/crm/repartoChats');
+const { planDeReparto, aplicarReparto, lineaDeUserCode, ultimaAsignacion } = await import('../src/crm/repartoChats');
 const { destinoDelChat } = await import('../src/crm/entregaChat');
 const auth = { domain: '', access_token: '' } as any;
 
@@ -79,15 +94,23 @@ test('lineaDeUserCode: saca la línea del código de la sesión', () => {
   assert.equal(lineaDeUserCode(undefined), '');
 });
 
+test('ultimaAsignacion: manda el último aviso del sistema', () => {
+  assert.equal(ultimaAsignacion(mensajes[100506]), COORDINADORA);
+  assert.equal(ultimaAsignacion(mensajes[100507]), 0, 'a toda la cola');
+  assert.equal(ultimaAsignacion([{ id: 7, text: '[USER=166867 REPLACE]Sigrid[/USER] conversación recogida' }, { id: 6, text: 'Consulta asignada a [USER=62741 REPLACE]D[/USER]' }]), 166867);
+  assert.equal(ultimaAsignacion([{ id: 1, text: 'hola' }]), null);
+});
+
 test('plan: pasa al asesor de la negociación, también si el chat quedó pegado al lead', async () => {
   const plan = await planDeReparto(auth, { operador: COORDINADORA, lineas: ['31'], dias: 30 });
-  assert.equal(plan.sesionesAbiertas, 4, 'la sesión de la línea 7 no cuenta');
-  assert.equal(plan.deLaPersona, 3, 'la que ya atiende un asesor no se toca');
+  assert.equal(plan.sesionesAbiertas, 6, 'la sesión de la línea 7 no cuenta');
+  assert.equal(plan.deLaPersona, 4, 'ni la que ya atiende un asesor ni la que está en toda la cola');
   assert.deepEqual(
     plan.mover.map((c) => [c.sesion, c.asesor]),
     [
       [501, 733675],
       [502, 829733],
+      [506, 733675],
     ],
   );
   assert.deepEqual(plan.quedan.map((c) => c.sesion), [503], 'la negociación es de la propia coordinadora: se queda con ella');
@@ -97,7 +120,7 @@ test('plan: pasa al asesor de la negociación, también si el chat quedó pegado
 test('aplicar: traspasa y comprueba que el chat quedó con el asesor', async () => {
   const plan = await planDeReparto(auth, { operador: COORDINADORA, lineas: ['31'], dias: 30 });
   const r = await aplicarReparto(auth, plan.mover);
-  assert.equal(r.movidos.length, 2);
+  assert.equal(r.movidos.length, 3, JSON.stringify(r.fallos));
   assert.equal(r.fallos.length, 0);
   assert.equal(dueno[501], 733675);
   assert.equal(dueno[502], 829733);

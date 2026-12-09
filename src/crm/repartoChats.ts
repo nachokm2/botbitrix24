@@ -55,12 +55,41 @@ export function lineaDeUserCode(userCode: unknown): string {
 
 /** Quién atiende hoy el chat de una sesión (`owner` de imopenlines.dialog.get) y el id del chat. */
 async function dialogoDeSesion(sesion: number, auth: Auth): Promise<{ chatId: number; owner: number } | null> {
-  // El webhook puede no tener el permiso de Open Lines: entonces se pregunta con el token de la app.
-  const d = await callCrm<any>('imopenlines.dialog.get', { SESSION_ID: sesion }, auth).catch(() =>
-    callBitrix<any>('imopenlines.dialog.get', { SESSION_ID: sesion }, auth),
+  // Primero con el token de la app: así estas cientos de consultas no gastan el cupo del webhook, que
+  // es el que usa el bot para escribir en el CRM (ya lo bloqueó una vez una sobrecarga, 30-10-2026).
+  const d = await callBitrix<any>('imopenlines.dialog.get', { SESSION_ID: sesion }, auth).catch(() =>
+    callCrm<any>('imopenlines.dialog.get', { SESSION_ID: sesion }, auth),
   );
   const chatId = Number(d?.id ?? d?.chat_id ?? 0);
   return chatId ? { chatId, owner: Number(d?.owner ?? 0) } : null;
+}
+
+/**
+ * A quién le asignó Bitrix la conversación según el último aviso del sistema en el chat, o 0 si fue a
+ * toda la cola. Hace falta porque una conversación asignada que la persona todavía no abrió tiene
+ * `owner` 0 en imopenlines.dialog.get: así estaban casi todas las que le cayeron a la coordinadora
+ * («Consulta asignada a [USER=62741 …]», 09-12-2026). null si no hay ningún aviso de asignación.
+ */
+export function ultimaAsignacion(mensajes: Array<{ id?: unknown; text?: unknown }>): number | null {
+  const ordenados = [...mensajes].sort((a, b) => Number(b.id ?? 0) - Number(a.id ?? 0));
+  for (const m of ordenados) {
+    const t = String(m.text ?? '');
+    const asignada = /Consulta asignada a \[USER=(\d+)/.exec(t) ?? /conversación transferida a \[USER=(\d+)/.exec(t);
+    if (asignada) return Number(asignada[1]);
+    const recogida = /^\[USER=(\d+)[^\]]*\][^[]*\[\/USER\] conversación recogida/.exec(t);
+    if (recogida) return Number(recogida[1]);
+    if (/asignada a todos los agentes en la cola/.test(t)) return 0;
+  }
+  return null;
+}
+
+/** Quién tiene la conversación: el que la atiende, o a quien se la asignaron aunque no la haya abierto. */
+async function quienLaTiene(chatId: number, owner: number, auth: Auth): Promise<number> {
+  if (owner) return owner;
+  const r = await callBitrix<any>('im.dialog.messages.get', { DIALOG_ID: `chat${chatId}`, LIMIT: 30 }, auth).catch(() =>
+    callCrm<any>('im.dialog.messages.get', { DIALOG_ID: `chat${chatId}`, LIMIT: 30 }, auth),
+  );
+  return ultimaAsignacion(Array.isArray(r?.messages) ? r.messages : []) ?? 0;
 }
 
 /**
@@ -115,7 +144,10 @@ export async function planDeReparto(auth: Auth, opts: { operador: number; lineas
     try {
       const d = await conReintentos(() => dialogoDeSesion(sesion, auth));
       await esperar(PAUSA_MS);
-      if (!d || d.owner !== opts.operador) continue;
+      if (!d) continue;
+      // La atiende otra persona: no se toca. Sin nadie atendiendo, se mira a quién se la asignaron.
+      if (d.owner && d.owner !== opts.operador) continue;
+      if (!d.owner && (await conReintentos(() => quienLaTiene(d.chatId, 0, auth))) !== opts.operador) continue;
       plan.deLaPersona++;
       const tipo = TIPO_ENTIDAD[String(a?.OWNER_TYPE_ID)];
       const entidad = tipo ? `${tipo}#${a.OWNER_ID}` : 'sin ficha';
@@ -157,7 +189,8 @@ export async function aplicarReparto(
     await esperar(PAUSA_MS);
     if (!error) {
       const d = await dialogoDeSesion(c.sesion, auth).catch(() => null);
-      if (d?.owner !== c.asesor) error = `Bitrix aceptó el traspaso pero el chat quedó con ${d?.owner ?? 'nadie'}`;
+      const quien = d ? await quienLaTiene(c.chatId, d.owner, auth).catch(() => -1) : -1;
+      if (quien !== c.asesor) error = `Bitrix aceptó el traspaso pero el chat quedó con ${quien === -1 ? 'quién sabe' : quien || 'la cola'}`;
     }
     if (error) fallos.push({ ...c, error: error.slice(0, 300) });
     else movidos.push(c);
