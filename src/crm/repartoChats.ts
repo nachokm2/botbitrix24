@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { callBitrix, callCrm, callCrmEnvelope } from '../bitrix/client';
+import { callBitrix, callCrm } from '../bitrix/client';
 import { config } from '../config';
 import { log } from '../log';
 import { audit } from '../obs/audit';
@@ -36,6 +36,18 @@ const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const TIPO_ENTIDAD: Record<string, keyof CrmEntities> = { '1': 'lead', '2': 'deal', '3': 'contact' };
 
+/** Un corte de red en una de cientos de llamadas no debe tirar abajo todo el reparto. */
+async function conReintentos<T>(fn: () => Promise<T>, intentos = 3): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= intentos) throw e;
+      await esperar(2000 * i);
+    }
+  }
+}
+
 /** Línea de Open Lines de un USER_CODE de sesión («conector|31|usuario|id»). */
 export function lineaDeUserCode(userCode: unknown): string {
   return String(userCode ?? '').split('|')[1] ?? '';
@@ -62,21 +74,29 @@ export async function planDeReparto(auth: Auth, opts: { operador: number; lineas
   const desde = new Date(Date.now() - opts.dias * 24 * 3600 * 1000).toISOString().slice(0, 10);
   const plan: PlanReparto = { operador: opts.operador, lineas: opts.lineas, desde, sesionesAbiertas: 0, deLaPersona: 0, mover: [], quedan: [], errores: [] };
 
+  // Paginado por ID y sin contar el total (start: -1): con el filtro por asunto y el conteo, Bitrix
+  // tardó más de 7 minutos en la primera página y cortó la conexión (09-12-2026). La línea se filtra
+  // acá, con el USER_CODE de cada sesión.
   const actividades: any[] = [];
-  let start: number | undefined = 0;
-  while (start !== undefined) {
-    const r: { result: any[]; next?: number } = await callCrmEnvelope<any[]>(
-      'crm.activity.list',
-      {
-        filter: { PROVIDER_ID: 'IMOPENLINES_SESSION', COMPLETED: 'N', '>=CREATED': desde, '%SUBJECT': 'Carver' },
-        select: ['ID', 'OWNER_ID', 'OWNER_TYPE_ID', 'ASSOCIATED_ENTITY_ID', 'PROVIDER_PARAMS'],
-        order: { ID: 'DESC' },
-        start,
-      },
-      auth,
+  let ultimoId = 0;
+  for (;;) {
+    const lote = await conReintentos(() =>
+      callCrm<any[]>(
+        'crm.activity.list',
+        {
+          filter: { PROVIDER_ID: 'IMOPENLINES_SESSION', COMPLETED: 'N', '>=CREATED': desde, '>ID': ultimoId },
+          select: ['ID', 'OWNER_ID', 'OWNER_TYPE_ID', 'ASSOCIATED_ENTITY_ID', 'PROVIDER_PARAMS'],
+          order: { ID: 'ASC' },
+          start: -1,
+        },
+        auth,
+      ),
     );
-    actividades.push(...(Array.isArray(r.result) ? r.result : []));
-    start = r.next ? Number(r.next) : undefined;
+    const filas = Array.isArray(lote) ? lote : [];
+    actividades.push(...filas);
+    if (filas.length < 50) break;
+    ultimoId = Number(filas[filas.length - 1]?.ID ?? 0);
+    if (!ultimoId) break;
   }
   log.info('reparto de chats: sesiones abiertas en el CRM', { actividades: actividades.length, desde });
 
@@ -89,7 +109,7 @@ export async function planDeReparto(auth: Auth, opts: { operador: number; lineas
     plan.sesionesAbiertas++;
     if (plan.sesionesAbiertas % 50 === 0) log.info('reparto de chats: revisando', { sesiones: plan.sesionesAbiertas, deLaPersona: plan.deLaPersona });
     try {
-      const d = await dialogoDeSesion(sesion, auth);
+      const d = await conReintentos(() => dialogoDeSesion(sesion, auth));
       await esperar(PAUSA_MS);
       if (!d || d.owner !== opts.operador) continue;
       plan.deLaPersona++;
