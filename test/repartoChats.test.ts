@@ -16,12 +16,13 @@ const llamadas: Llamada[] = [];
 
 // Cuatro sesiones abiertas: dos con la coordinadora y negociación con asesor (una vinculada al lead),
 // una con la coordinadora sin asesor vigente, y una que ya atiende un asesor. Más una de otra línea.
+const HOY = new Date().toISOString();
 const actividades = [
-  { ID: '501', ASSOCIATED_ENTITY_ID: '501', OWNER_TYPE_ID: '2', OWNER_ID: '9001', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57300|1' } },
-  { ID: '502', ASSOCIATED_ENTITY_ID: '502', OWNER_TYPE_ID: '1', OWNER_ID: '7002', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57301|2' } },
-  { ID: '503', ASSOCIATED_ENTITY_ID: '503', OWNER_TYPE_ID: '2', OWNER_ID: '9003', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57302|3' } },
-  { ID: '504', ASSOCIATED_ENTITY_ID: '504', OWNER_TYPE_ID: '2', OWNER_ID: '9004', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57303|4' } },
-  { ID: '505', ASSOCIATED_ENTITY_ID: '505', OWNER_TYPE_ID: '2', OWNER_ID: '9005', PROVIDER_PARAMS: { USER_CODE: 'ank|7|56900|5' } },
+  { ID: '501', CREATED: HOY, ASSOCIATED_ENTITY_ID: '501', OWNER_TYPE_ID: '2', OWNER_ID: '9001', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57300|1' } },
+  { ID: '502', CREATED: HOY, ASSOCIATED_ENTITY_ID: '502', OWNER_TYPE_ID: '1', OWNER_ID: '7002', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57301|2' } },
+  { ID: '503', CREATED: HOY, ASSOCIATED_ENTITY_ID: '503', OWNER_TYPE_ID: '2', OWNER_ID: '9003', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57302|3' } },
+  { ID: '504', CREATED: HOY, ASSOCIATED_ENTITY_ID: '504', OWNER_TYPE_ID: '2', OWNER_ID: '9004', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57303|4' } },
+  { ID: '505', CREATED: HOY, ASSOCIATED_ENTITY_ID: '505', OWNER_TYPE_ID: '2', OWNER_ID: '9005', PROVIDER_PARAMS: { USER_CODE: 'ank|7|56900|5' } },
 ];
 const dueno: Record<number, number> = { 501: COORDINADORA, 502: COORDINADORA, 503: COORDINADORA, 504: 668179, 505: COORDINADORA };
 const deals: Record<number, any> = {

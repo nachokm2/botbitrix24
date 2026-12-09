@@ -74,10 +74,11 @@ export async function planDeReparto(auth: Auth, opts: { operador: number; lineas
   const desde = new Date(Date.now() - opts.dias * 24 * 3600 * 1000).toISOString().slice(0, 10);
   const plan: PlanReparto = { operador: opts.operador, lineas: opts.lineas, desde, sesionesAbiertas: 0, deLaPersona: 0, mover: [], quedan: [], errores: [] };
 
-  // De la más nueva a la más vieja, paginando por ID y sin contar el total (start: -1). Con el filtro
-  // por asunto, la primera página tardó más de 7 minutos y Bitrix cortó la conexión; en orden
-  // ascendente desde el ID 0 recorría años de actividades y terminó en un 504 (09-12-2026). La línea
-  // se filtra acá, con el USER_CODE de cada sesión.
+  // De la más nueva a la más vieja, paginando por ID y sin contar el total (start: -1), y cortando
+  // acá al pasar la fecha. Con el filtro por asunto la primera página tardó más de 7 minutos; en orden
+  // ascendente desde el ID 0 terminó en un 504; y con la fecha como filtro, la última página obligaba
+  // a Bitrix a recorrer todo lo anterior para confirmar que no había más, y la conexión se cortó a la
+  // media hora (09-12-2026). La línea se filtra acá, con el USER_CODE de cada sesión.
   const actividades: any[] = [];
   let ultimoId = 0;
   for (let pagina = 1; ; pagina++) {
@@ -85,8 +86,8 @@ export async function planDeReparto(auth: Auth, opts: { operador: number; lineas
       callCrm<any[]>(
         'crm.activity.list',
         {
-          filter: { PROVIDER_ID: 'IMOPENLINES_SESSION', COMPLETED: 'N', '>=CREATED': desde, ...(ultimoId ? { '<ID': ultimoId } : {}) },
-          select: ['ID', 'OWNER_ID', 'OWNER_TYPE_ID', 'ASSOCIATED_ENTITY_ID', 'PROVIDER_PARAMS'],
+          filter: { PROVIDER_ID: 'IMOPENLINES_SESSION', COMPLETED: 'N', ...(ultimoId ? { '<ID': ultimoId } : {}) },
+          select: ['ID', 'CREATED', 'OWNER_ID', 'OWNER_TYPE_ID', 'ASSOCIATED_ENTITY_ID', 'PROVIDER_PARAMS'],
           order: { ID: 'DESC' },
           start: -1,
         },
@@ -94,9 +95,10 @@ export async function planDeReparto(auth: Auth, opts: { operador: number; lineas
       ),
     );
     const filas = Array.isArray(lote) ? lote : [];
-    actividades.push(...filas);
+    const recientes = filas.filter((a) => String(a?.CREATED ?? '').slice(0, 10) >= desde);
+    actividades.push(...recientes);
     if (pagina % 20 === 0) log.info('reparto de chats: leyendo sesiones', { paginas: pagina, actividades: actividades.length });
-    if (filas.length < 50) break;
+    if (filas.length < 50 || recientes.length < filas.length) break;
     ultimoId = Number(filas[filas.length - 1]?.ID ?? 0);
     if (!ultimoId) break;
   }
