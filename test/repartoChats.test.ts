@@ -9,6 +9,7 @@ process.env.REDIS_URL = '';
 process.env.DATABASE_URL = '';
 process.env.BITRIX_DERIVAR_A = '62741';
 process.env.BITRIX_EMBUDOS_PROPIOS = '73,135';
+process.env.INTERNACIONAL_PREFIJOS = '+91';
 
 const COORDINADORA = 62741;
 type Llamada = { method: string; params: any };
@@ -26,21 +27,31 @@ const actividades = [
   // Asignadas pero sin abrir (owner 0): una a la coordinadora, otra a toda la cola.
   { ID: '506', CREATED: HOY, ASSOCIATED_ENTITY_ID: '506', OWNER_TYPE_ID: '2', OWNER_ID: '9006', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57304|6' } },
   { ID: '507', CREATED: HOY, ASSOCIATED_ENTITY_ID: '507', OWNER_TYPE_ID: '2', OWNER_ID: '9001', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57305|7' } },
+  // Con la coordinadora y trabajada por un asesor distinto del dueño de la negociación.
+  { ID: '508', CREATED: HOY, ASSOCIATED_ENTITY_ID: '508', OWNER_TYPE_ID: '2', OWNER_ID: '9008', PROVIDER_PARAMS: { USER_CODE: 'ank|31|57306|8' } },
+  // De India: la atenderá el bot.
+  { ID: '509', CREATED: HOY, ASSOCIATED_ENTITY_ID: '509', OWNER_TYPE_ID: '2', OWNER_ID: '9001', PROVIDER_PARAMS: { USER_CODE: 'ank|31|919567123129|9' } },
 ];
-const dueno: Record<number, number> = { 501: COORDINADORA, 502: COORDINADORA, 503: COORDINADORA, 504: 668179, 505: COORDINADORA, 506: 0, 507: 0 };
-const mensajes: Record<number, Array<{ id: number; text: string }>> = {
+const dueno: Record<number, number> = { 501: COORDINADORA, 502: COORDINADORA, 503: COORDINADORA, 504: 668179, 505: COORDINADORA, 506: 0, 507: 0, 508: COORDINADORA, 509: COORDINADORA };
+const mensajes: Record<number, Array<{ id: number; author_id?: number; text: string }>> = {
   100506: [
     { id: 1, text: 'Consulta asignada a [USER=800185 REPLACE]Carver University[/USER]' },
     { id: 2, text: 'Se eliminó la conversación del agente porque el agente fue eliminado del canal abierto' },
     { id: 3, text: 'Consulta asignada a [USER=62741 REPLACE]Danna Verdugo[/USER]' },
   ],
   100507: [{ id: 5, text: 'Consulta asignada a todos los agentes en la cola' }],
+  100508: [
+    { id: 10, author_id: 855000, text: 'Hola, quiero información' },
+    { id: 11, author_id: 829733, text: 'Hola, te cuento del programa' },
+    { id: 12, author_id: 0, text: 'Consulta asignada a [USER=62741 REPLACE]Danna Verdugo[/USER]' },
+  ],
 };
 const deals: Record<number, any> = {
   9001: { CATEGORY_ID: '73', ASSIGNED_BY_ID: '733675' },
   9003: { CATEGORY_ID: '73', ASSIGNED_BY_ID: String(COORDINADORA) },
   9004: { CATEGORY_ID: '73', ASSIGNED_BY_ID: '668179' },
   9006: { CATEGORY_ID: '73', ASSIGNED_BY_ID: '733675' },
+  9008: { CATEGORY_ID: '73', ASSIGNED_BY_ID: '733675', CLOSED: 'N' },
 };
 const usuarios: Record<number, any> = {
   733675: { ID: '733675', NAME: 'Asesora', LAST_NAME: 'Uno', ACTIVE: true, UF_DEPARTMENT: [511] },
@@ -103,25 +114,37 @@ test('ultimaAsignacion: manda el último aviso del sistema', () => {
 
 test('plan: pasa al asesor de la negociación, también si el chat quedó pegado al lead', async () => {
   const plan = await planDeReparto(auth, { operador: COORDINADORA, lineas: ['31'], dias: 30 });
-  assert.equal(plan.sesionesAbiertas, 6, 'la sesión de la línea 7 no cuenta');
-  assert.equal(plan.deLaPersona, 4, 'ni la que ya atiende un asesor ni la que está en toda la cola');
+  assert.equal(plan.sesionesAbiertas, 8, 'la sesión de la línea 7 no cuenta');
+  assert.equal(plan.deLaPersona, 6, 'ni la que ya atiende un asesor ni la que está en toda la cola');
   assert.deepEqual(
-    plan.mover.map((c) => [c.sesion, c.asesor]),
+    plan.mover.map((c) => [c.sesion, c.asesor, c.porque]),
     [
-      [501, 733675],
-      [502, 829733],
-      [506, 733675],
+      [501, 733675, 'dueño de la negociación'],
+      [502, 829733, 'dueño de la negociación'],
+      [506, 733675, 'dueño de la negociación'],
+      [508, 829733, 'trabajó el chat'],
     ],
   );
-  assert.deepEqual(plan.quedan.map((c) => c.sesion), [503], 'la negociación es de la propia coordinadora: se queda con ella');
+  assert.deepEqual(plan.mover.find((c) => c.sesion === 508)?.negociacion, { id: 9008, anterior: 733675 }, 'la negociación pasa a quien trabajó el chat');
+  assert.equal(plan.mover.find((c) => c.sesion === 501)?.negociacion, undefined, 'sin trabajo previo, la negociación no se toca');
+  assert.deepEqual(
+    plan.quedan.map((c) => [c.sesion, c.motivo]),
+    [
+      [503, 'sin asesor vigente en la negociación'],
+      [509, 'internacional: lo atenderá el bot'],
+    ],
+  );
   assert.equal(llamadas.filter((c) => c.method === 'imopenlines.operator.transfer').length, 0, 'simular no traspasa nada');
 });
 
 test('aplicar: traspasa y comprueba que el chat quedó con el asesor', async () => {
   const plan = await planDeReparto(auth, { operador: COORDINADORA, lineas: ['31'], dias: 30 });
   const r = await aplicarReparto(auth, plan.mover);
-  assert.equal(r.movidos.length, 3, JSON.stringify(r.fallos));
+  assert.equal(r.movidos.length, 4, JSON.stringify(r.fallos));
   assert.equal(r.fallos.length, 0);
+  const upd = llamadas.find((c) => c.method === 'crm.deal.update');
+  assert.deepEqual(upd?.params, { id: 9008, fields: { ASSIGNED_BY_ID: 829733 } });
+  assert.ok(llamadas.findIndex((c) => c.method === 'crm.deal.update') < llamadas.findIndex((c) => c.method === 'imopenlines.operator.transfer' && c.params.CHAT_ID === 100508), 'primero la negociación, después el chat');
   assert.equal(dueno[501], 733675);
   assert.equal(dueno[502], 829733);
   const t = llamadas.find((c) => c.method === 'imopenlines.operator.transfer');
@@ -130,7 +153,7 @@ test('aplicar: traspasa y comprueba que el chat quedó con el asesor', async () 
 
 test('aplicar: si Bitrix no deja traspasar, lo informa como fallo y no como movido', async () => {
   transferenciaFalla = true;
-  const r = await aplicarReparto(auth, [{ chatId: 100503, sesion: 503, entidad: 'deal#9003', asesor: 733675 }]);
+  const r = await aplicarReparto(auth, [{ chatId: 100503, sesion: 503, entidad: 'deal#9003', asesor: 733675, porque: 'dueño de la negociación' }]);
   transferenciaFalla = false;
   assert.equal(r.movidos.length, 0);
   assert.match(r.fallos[0].error, /OPERATOR_WRONG/);

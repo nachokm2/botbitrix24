@@ -6,19 +6,34 @@ import { audit } from '../obs/audit';
 import { getState, type Auth } from '../store';
 import { getJson, setJson } from '../store/kv';
 import type { CrmEntities } from './entities';
-import { asesorDelChat } from './entregaChat';
+import { asesorDelChat, negociacionDelChat } from './entregaChat';
+import { getUsuarios } from './directory';
+import { esAsesorValido } from './equipo';
+import { esTelefonoInternacional } from '../core/internacional';
 
 /**
  * Reparto de los chats que tiene una persona (la coordinadora) entre los asesores dueños de cada
  * negociación.
  *
  * El 09-12-2026 cerca de las 11:00 sacaron a los asesores de la cola de la línea 31, y Bitrix le pasó
- * todas sus conversaciones abiertas a la única que quedó: la coordinadora. Esto se las devuelve a
- * quien tiene la negociación en Carver. Las que no tienen un asesor vigente (sin negociación, de otra
- * marca, con un responsable inactivo o que es la propia coordinadora) se quedan con ella.
+ * todas sus conversaciones abiertas a la única que quedó: la coordinadora. Esto se las devuelve:
+ *
+ * - Si un asesor ya le escribió a la persona en ese chat, el chat vuelve a él y la negociación queda a
+ *   su nombre (el usuario lo pidió así: quien trabajó el chat se queda con la negociación).
+ * - Si nadie la trabajó, el chat va a quien tiene la negociación en Carver.
+ * - Las que no tienen un asesor vigente (sin negociación, de otra marca, con un responsable inactivo o
+ *   que es la propia coordinadora, como las de India) se quedan con ella.
  */
 
-export type ChatARepartir = { chatId: number; sesion: number; entidad: string; asesor: number };
+export type ChatARepartir = {
+  chatId: number;
+  sesion: number;
+  entidad: string;
+  asesor: number;
+  porque: 'trabajó el chat' | 'dueño de la negociación';
+  /** Negociación que pasa a nombre de `asesor`, con su responsable anterior (para deshacerlo). */
+  negociacion?: { id: number; anterior: number };
+};
 export type ChatQueQueda = { chatId: number; sesion: number; entidad: string; motivo: string };
 export type PlanReparto = {
   operador: number;
@@ -83,13 +98,36 @@ export function ultimaAsignacion(mensajes: Array<{ id?: unknown; text?: unknown 
   return null;
 }
 
+type Mensaje = { id?: unknown; author_id?: unknown; text?: unknown };
+
+/** Los últimos mensajes del chat (avisos del sistema incluidos). */
+async function mensajesDelChat(chatId: number, auth: Auth): Promise<Mensaje[]> {
+  const r = await callBitrix<any>('im.dialog.messages.get', { DIALOG_ID: `chat${chatId}`, LIMIT: 50 }, auth).catch(() =>
+    callCrm<any>('im.dialog.messages.get', { DIALOG_ID: `chat${chatId}`, LIMIT: 50 }, auth),
+  );
+  return Array.isArray(r?.messages) ? r.messages : [];
+}
+
 /** Quién tiene la conversación: el que la atiende, o a quien se la asignaron aunque no la haya abierto. */
 async function quienLaTiene(chatId: number, owner: number, auth: Auth): Promise<number> {
   if (owner) return owner;
-  const r = await callBitrix<any>('im.dialog.messages.get', { DIALOG_ID: `chat${chatId}`, LIMIT: 30 }, auth).catch(() =>
-    callCrm<any>('im.dialog.messages.get', { DIALOG_ID: `chat${chatId}`, LIMIT: 30 }, auth),
-  );
-  return ultimaAsignacion(Array.isArray(r?.messages) ? r.messages : []) ?? 0;
+  return ultimaAsignacion(await mensajesDelChat(chatId, auth)) ?? 0;
+}
+
+/**
+ * El último asesor del equipo que le escribió a la persona en este chat (no la coordinadora, ni el
+ * bot, ni la persona misma), o 0 si ninguno.
+ */
+export async function quienLoTrabajo(mensajes: Mensaje[], excluir: number, auth: Auth): Promise<number> {
+  const autores = [...mensajes]
+    .sort((a, b) => Number(b.id ?? 0) - Number(a.id ?? 0))
+    .map((m) => Number(m.author_id ?? 0))
+    .filter((a) => a > 0 && a !== excluir);
+  const distintos = [...new Set(autores)];
+  if (!distintos.length) return 0;
+  const usuarios = await getUsuarios(distintos, auth);
+  const validos = new Set(usuarios.filter((u: any) => esAsesorValido(u)).map((u: any) => Number(u?.ID ?? u?.id ?? 0)));
+  return autores.find((a) => validos.has(a)) ?? 0;
 }
 
 /**
@@ -147,13 +185,38 @@ export async function planDeReparto(auth: Auth, opts: { operador: number; lineas
       if (!d) continue;
       // La atiende otra persona: no se toca. Sin nadie atendiendo, se mira a quién se la asignaron.
       if (d.owner && d.owner !== opts.operador) continue;
-      if (!d.owner && (await conReintentos(() => quienLaTiene(d.chatId, 0, auth))) !== opts.operador) continue;
+      const mensajes = await conReintentos(() => mensajesDelChat(d.chatId, auth));
+      if (!d.owner && (ultimaAsignacion(mensajes) ?? 0) !== opts.operador) continue;
       plan.deLaPersona++;
       const tipo = TIPO_ENTIDAD[String(a?.OWNER_TYPE_ID)];
       const entidad = tipo ? `${tipo}#${a.OWNER_ID}` : 'sin ficha';
-      const asesor = tipo ? await asesorDelChat({ [tipo]: Number(a.OWNER_ID) } as CrmEntities, auth) : 0;
-      if (asesor && asesor !== opts.operador) plan.mover.push({ chatId: d.chatId, sesion, entidad, asesor });
-      else plan.quedan.push({ chatId: d.chatId, sesion, entidad, motivo: tipo ? 'sin asesor vigente en la negociación' : 'sin ficha en el CRM' });
+      const entidades = tipo ? ({ [tipo]: Number(a.OWNER_ID) } as CrmEntities) : null;
+      // Los de India los atenderá el bot: no se tocan (usuario, 09-12-2026).
+      if (esTelefonoInternacional(String(a?.PROVIDER_PARAMS?.USER_CODE ?? '').split('|')[2])) {
+        plan.quedan.push({ chatId: d.chatId, sesion, entidad, motivo: 'internacional: lo atenderá el bot' });
+        continue;
+      }
+      const neg = entidades ? await negociacionDelChat(entidades, auth).catch(() => null) : null;
+      if (!neg) {
+        plan.quedan.push({ chatId: d.chatId, sesion, entidad, motivo: tipo ? 'sin negociación de Carver' : 'sin ficha en el CRM' });
+        continue;
+      }
+      const dueno = await asesorDelChat(entidades!, auth);
+      const trabajo = await quienLoTrabajo(mensajes, opts.operador, auth);
+      if (trabajo) {
+        plan.mover.push({
+          chatId: d.chatId,
+          sesion,
+          entidad,
+          asesor: trabajo,
+          porque: 'trabajó el chat',
+          ...(neg.abierta && neg.asignado !== trabajo ? { negociacion: { id: neg.id, anterior: neg.asignado } } : {}),
+        });
+      } else if (dueno && dueno !== opts.operador) {
+        plan.mover.push({ chatId: d.chatId, sesion, entidad, asesor: dueno, porque: 'dueño de la negociación' });
+      } else {
+        plan.quedan.push({ chatId: d.chatId, sesion, entidad, motivo: 'sin asesor vigente en la negociación' });
+      }
     } catch (e) {
       plan.errores.push(`sesión ${sesion}: ${String(e).slice(0, 200)}`);
     }
@@ -175,15 +238,32 @@ export async function aplicarReparto(
   const fallos: Array<ChatARepartir & { error: string }> = [];
   for (const c of mover) {
     let error = '';
+    // Primero la negociación: así, cuando el asesor abra el chat, la ficha ya es suya.
+    if (c.negociacion) {
+      try {
+        await callCrm('crm.deal.update', { id: c.negociacion.id, fields: { ASSIGNED_BY_ID: c.asesor } }, auth);
+        await callCrm(
+          'crm.timeline.comment.add',
+          {
+            fields: {
+              ENTITY_ID: c.negociacion.id,
+              ENTITY_TYPE: 'deal',
+              COMMENT: `Responsable cambiado al asesor que atendió el chat por WhatsApp (antes: usuario ${c.negociacion.anterior}). Reparto del 09-12-2026, cuando los chats de la línea 31 quedaron con la coordinadora.`,
+            },
+          },
+          auth,
+        ).catch(() => {});
+      } catch (e) {
+        error = `negociación: ${String(e)}`;
+      }
+    }
     try {
       await callCrm('imopenlines.operator.transfer', { CHAT_ID: c.chatId, TRANSFER_ID: c.asesor }, auth);
     } catch (e) {
-      error = String(e);
       try {
         await callBitrix('imopenlines.operator.transfer', { CHAT_ID: c.chatId, TRANSFER_ID: c.asesor }, auth);
-        error = '';
       } catch (e2) {
-        error = `${error} | app: ${String(e2)}`;
+        error = [error, `chat: ${String(e)} | app: ${String(e2)}`].filter(Boolean).join(' · ');
       }
     }
     await esperar(PAUSA_MS);
@@ -235,9 +315,10 @@ export async function repartirChatsManual(req: Request, res: Response) {
     try {
       const plan = await planDeReparto(auth, { operador, lineas, dias });
       const porAsesor = plan.mover.reduce<Record<number, number>>((a, c) => ((a[c.asesor] = (a[c.asesor] ?? 0) + 1), a), {});
-      log.info('reparto de chats: plan', { simulacion: !ejecutar, sesiones: plan.sesionesAbiertas, deLaPersona: plan.deLaPersona, mover: plan.mover.length, quedan: plan.quedan.length, porAsesor });
+      const negociacionesReasignadas = plan.mover.filter((c) => c.negociacion).length;
+      log.info('reparto de chats: plan', { simulacion: !ejecutar, sesiones: plan.sesionesAbiertas, deLaPersona: plan.deLaPersona, mover: plan.mover.length, negociacionesReasignadas, quedan: plan.quedan.length, porAsesor });
       if (!ejecutar) {
-        await setJson(CLAVE_RESULTADO, { simulacion: true, inicio, fin: new Date().toISOString(), ...plan, porAsesor }, 7 * 24 * 3600);
+        await setJson(CLAVE_RESULTADO, { simulacion: true, inicio, fin: new Date().toISOString(), ...plan, porAsesor, negociacionesReasignadas }, 7 * 24 * 3600);
         return;
       }
       const r = await aplicarReparto(auth, plan.mover);
@@ -251,6 +332,7 @@ export async function repartirChatsManual(req: Request, res: Response) {
           sesionesAbiertas: plan.sesionesAbiertas,
           deLaPersona: plan.deLaPersona,
           porAsesor,
+          negociacionesReasignadas,
           movidos: r.movidos.length,
           fallos: r.fallos,
           quedan: plan.quedan,

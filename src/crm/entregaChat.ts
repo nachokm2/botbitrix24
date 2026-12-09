@@ -50,6 +50,23 @@ async function negociacionPropia(entidades: CrmEntities, auth: Auth): Promise<{ 
 }
 
 /**
+ * La negociación de esta marca que le corresponde al chat: la del chat si es de un embudo propio, o la
+ * que salió del lead, o la abierta del contacto. null si no hay una.
+ */
+export async function negociacionDelChat(
+  entidades: CrmEntities,
+  auth: Auth,
+): Promise<{ id: number; asignado: number; abierta: boolean } | null> {
+  if (entidades.deal) {
+    const d = await callCrm<any>('crm.deal.get', { id: entidades.deal }, auth);
+    if (config.embudosPropios.length && !config.embudosPropios.includes(Number(d?.CATEGORY_ID ?? -1))) return null;
+    return { id: Number(entidades.deal), asignado: Number(d?.ASSIGNED_BY_ID ?? 0), abierta: d?.CLOSED !== 'Y' };
+  }
+  const d: any = await negociacionPropia(entidades, auth);
+  return d?.ID ? { id: Number(d.ID), asignado: Number(d.ASSIGNED_BY_ID ?? 0), abierta: d.CLOSED !== 'Y' } : null;
+}
+
+/**
  * El asesor que ya está a cargo de esta conversación en el CRM, o 0 si no hay uno que pueda atenderla.
  * Mira la negociación (la del chat o, si el chat quedó con el lead o el contacto, la que salió de
  * ellos) y sin negociación el lead o el contacto, igual que getIdentidadAsesor.
