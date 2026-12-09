@@ -294,18 +294,27 @@ async function tomarChats(lista: string, auth: Auth) {
     .filter(Boolean)
     .slice(0, 50);
   const resultado: Array<{ chatId: number; ok: boolean; quedoCon?: number; error?: string }> = [];
+  const conQuien = async (chatId: number) => {
+    await esperar(PAUSA_MS);
+    const d = await callBitrix<any>('imopenlines.dialog.get', { CHAT_ID: chatId }, auth).catch(() => null);
+    return quienLaTiene(chatId, Number(d?.owner ?? 0), auth).catch(() => 0);
+  };
   for (const chatId of chats) {
-    try {
-      await callBitrix('imopenlines.session.intercept', { CHAT_ID: chatId }, auth).catch(() =>
-        callBitrix('imopenlines.operator.answer', { CHAT_ID: chatId }, auth),
-      );
-      await esperar(PAUSA_MS);
-      const d = await callBitrix<any>('imopenlines.dialog.get', { CHAT_ID: chatId }, auth).catch(() => null);
-      const quedoCon = await quienLaTiene(chatId, Number(d?.owner ?? 0), auth).catch(() => 0);
-      resultado.push({ chatId, ok: !!yo && quedoCon === yo, quedoCon });
-    } catch (e) {
-      resultado.push({ chatId, ok: false, error: String(e).slice(0, 200) });
+    const errores: string[] = [];
+    // intercept responde true aunque no cambie nada, y con una conversación asignada que nadie abrió
+    // no hace nada (09-12-2026): entonces se prueba unirse primero, o aceptarla.
+    const pasos: Array<[string, string[]]> = [
+      ['intercept', ['imopenlines.session.intercept']],
+      ['unirse y tomar', ['imopenlines.session.join', 'imopenlines.session.intercept']],
+      ['aceptar', ['imopenlines.operator.answer']],
+    ];
+    let quedoCon = 0;
+    for (const [, metodos] of pasos) {
+      for (const m of metodos) await callBitrix(m, { CHAT_ID: chatId }, auth).catch((e) => errores.push(`${m}: ${String(e).slice(0, 120)}`));
+      quedoCon = await conQuien(chatId);
+      if (yo && quedoCon === yo) break;
     }
+    resultado.push({ chatId, ok: !!yo && quedoCon === yo, quedoCon, ...(errores.length ? { error: errores.join(' · ').slice(0, 400) } : {}) });
   }
   log.info('reparto de chats: tomados por el usuario del webhook', { yo, ok: resultado.filter((r) => r.ok).length, total: resultado.length });
   return { ok: true, yo, resultado };
