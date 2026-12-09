@@ -4,6 +4,7 @@ import { config } from '../config';
 import { log } from '../log';
 import { audit } from '../obs/audit';
 import { getState, type Auth } from '../store';
+import { getJson, setJson } from '../store/kv';
 import type { CrmEntities } from './entities';
 import { asesorDelChat } from './entregaChat';
 
@@ -77,6 +78,7 @@ export async function planDeReparto(auth: Auth, opts: { operador: number; lineas
     actividades.push(...(Array.isArray(r.result) ? r.result : []));
     start = r.next ? Number(r.next) : undefined;
   }
+  log.info('reparto de chats: sesiones abiertas en el CRM', { actividades: actividades.length, desde });
 
   const vistas = new Set<number>();
   for (const a of actividades) {
@@ -85,6 +87,7 @@ export async function planDeReparto(auth: Auth, opts: { operador: number; lineas
     if (!opts.lineas.includes(lineaDeUserCode(a?.PROVIDER_PARAMS?.USER_CODE))) continue;
     vistas.add(sesion);
     plan.sesionesAbiertas++;
+    if (plan.sesionesAbiertas % 50 === 0) log.info('reparto de chats: revisando', { sesiones: plan.sesionesAbiertas, deLaPersona: plan.deLaPersona });
     try {
       const d = await dialogoDeSesion(sesion, auth);
       await esperar(PAUSA_MS);
@@ -140,13 +143,22 @@ export async function aplicarReparto(
   return { movidos, fallos };
 }
 
+const CLAVE_RESULTADO = 'reparto:chats:ultimo';
+let enCurso = false;
+
 /**
  * GET /setup/repartir-chats[?operador=62741][&lineas=31,93][&dias=30][&ejecutar=1]
+ * GET /setup/repartir-chats?estado=1
  *
- * Por defecto solo simula: dice qué chats de la coordinadora (BITRIX_DERIVAR_A) pasarían a qué
+ * Revisar cientos de sesiones toma más que los 5 minutos que Railway deja abierta una petición, así
+ * que el trabajo corre en segundo plano: la llamada responde al tiro y ?estado=1 devuelve el último
+ * resultado. Por defecto solo simula: qué chats de la coordinadora (BITRIX_DERIVAR_A) pasarían a qué
  * asesor y cuáles se quedarían con ella. Con ?ejecutar=1 los traspasa.
  */
 export async function repartirChatsManual(req: Request, res: Response) {
+  if (String(req.query.estado ?? '') === '1') {
+    return res.json({ ok: true, enCurso, ultimo: (await getJson(CLAVE_RESULTADO)) ?? null });
+  }
   const st = await getState();
   const auth = st.installAuth ?? st.auth;
   if (!auth) return res.status(400).json({ ok: false, error: 'Sin auth de Bitrix' });
@@ -157,24 +169,46 @@ export async function repartirChatsManual(req: Request, res: Response) {
     .map((x) => x.trim())
     .filter(Boolean);
   const dias = Math.min(Math.max(Number(req.query.dias ?? 30) || 30, 1), 120);
+  const ejecutar = String(req.query.ejecutar ?? '') === '1';
+  if (enCurso) return res.status(409).json({ ok: false, error: 'Ya hay un reparto en curso: consulta ?estado=1' });
 
-  const plan = await planDeReparto(auth, { operador, lineas, dias });
-  const porAsesor = plan.mover.reduce<Record<number, number>>((a, c) => ((a[c.asesor] = (a[c.asesor] ?? 0) + 1), a), {});
-  if (String(req.query.ejecutar ?? '') !== '1') {
-    return res.json({ ok: true, simulacion: true, ...plan, porAsesor });
-  }
-  const r = await aplicarReparto(auth, plan.mover);
-  return res.json({
-    ok: true,
-    simulacion: false,
-    sesionesAbiertas: plan.sesionesAbiertas,
-    deLaPersona: plan.deLaPersona,
-    porAsesor,
-    movidos: r.movidos.length,
-    fallos: r.fallos,
-    quedan: plan.quedan,
-    errores: plan.errores,
-    // Para deshacer: cada chat movido, con a quién fue.
-    reversa: r.movidos,
-  });
+  enCurso = true;
+  const inicio = new Date().toISOString();
+  void (async () => {
+    try {
+      const plan = await planDeReparto(auth, { operador, lineas, dias });
+      const porAsesor = plan.mover.reduce<Record<number, number>>((a, c) => ((a[c.asesor] = (a[c.asesor] ?? 0) + 1), a), {});
+      log.info('reparto de chats: plan', { simulacion: !ejecutar, sesiones: plan.sesionesAbiertas, deLaPersona: plan.deLaPersona, mover: plan.mover.length, quedan: plan.quedan.length, porAsesor });
+      if (!ejecutar) {
+        await setJson(CLAVE_RESULTADO, { simulacion: true, inicio, fin: new Date().toISOString(), ...plan, porAsesor }, 7 * 24 * 3600);
+        return;
+      }
+      const r = await aplicarReparto(auth, plan.mover);
+      await setJson(
+        CLAVE_RESULTADO,
+        {
+          simulacion: false,
+          inicio,
+          fin: new Date().toISOString(),
+          operador,
+          sesionesAbiertas: plan.sesionesAbiertas,
+          deLaPersona: plan.deLaPersona,
+          porAsesor,
+          movidos: r.movidos.length,
+          fallos: r.fallos,
+          quedan: plan.quedan,
+          errores: plan.errores,
+          // Para deshacer: cada chat movido, con a quién fue.
+          reversa: r.movidos,
+        },
+        7 * 24 * 3600,
+      );
+    } catch (e) {
+      log.warn('reparto de chats falló', { err: String(e) });
+      await setJson(CLAVE_RESULTADO, { error: String(e), inicio, fin: new Date().toISOString() }, 7 * 24 * 3600).catch(() => {});
+    } finally {
+      enCurso = false;
+    }
+  })();
+  return res.status(202).json({ ok: true, iniciado: inicio, simulacion: !ejecutar, consulta: '?estado=1' });
 }
