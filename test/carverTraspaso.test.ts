@@ -26,12 +26,18 @@ let participantes: any[] = [
 let dialogEntityId = '';
 /** Lo que devuelve crm.deal.get (embudo y responsable); vacío = negociación sin datos. */
 let negociacion: any = {};
+/** Lo que devuelve crm.deal.list: la negociación que salió de un lead o de un contacto. */
+let negociacionesListadas: any[] = [];
+/** Lo que devuelve crm.lead.get: un lead recién creado queda a nombre del bot. */
+let prospecto: any = {};
 const crm = async (method: string, params: any, auth?: any) => {
   llamadas.push({ method, params, auth });
   if (method === 'user.get') return usuarioDelPortal;
   if (method === 'im.dialog.users.list') return participantes;
   if (method === 'im.dialog.get') return { entity_id: dialogEntityId };
   if (method === 'crm.deal.get') return negociacion;
+  if (method === 'crm.deal.list') return negociacionesListadas;
+  if (method === 'crm.lead.get') return prospecto;
   return {};
 };
 mock.module('../src/bitrix/client.ts', {
@@ -439,6 +445,41 @@ test('con el bot apagado, el chat va al asesor de la negociación; sin uno váli
   Object.assign(config, { openlinesLineasPermitidas: antes.lineas, derivarATodo: antes.derivar, embudosPropios: antes.embudos });
   dialogEntityId = '';
   negociacion = {};
+  usuarioDelPortal = [];
+  _limpiarCacheListaBlanca();
+  _vaciarCacheUsuarios();
+});
+
+// Un chat nuevo de WhatsApp queda pegado al LEAD aunque un robot lo convierta en negociación en el
+// mismo segundo. El lead está a nombre del bot, así que el chat se iba a la cola, y desde el 09-12-2026
+// la cola es solo la coordinadora: le llegaban todos. Va al asesor de la negociación que salió del lead.
+test('con el bot apagado, un chat que solo tiene el lead va al asesor de la negociación que salió de él', async () => {
+  const { config } = await import('../src/config');
+  const { _limpiarCacheListaBlanca } = await import('../src/core/listaBlanca');
+  const { _vaciarCacheUsuarios } = await import('../src/crm/directory');
+  const antes = { lineas: config.openlinesLineasPermitidas, derivar: config.derivarATodo, embudos: config.embudosPropios };
+  Object.assign(config, { openlinesLineasPermitidas: ['ninguna'], derivarATodo: 62741, embudosPropios: [73] });
+  dialogEntityId = 'ank_chats_app24_ca_whats_app|31|57300000000|805048';
+  prospecto = { ASSIGNED_BY_ID: '800185' };
+  negociacionesListadas = [{ ID: '9101', CATEGORY_ID: '73', ASSIGNED_BY_ID: '733675', CLOSED: 'N' }];
+  usuarioDelPortal = [{ ID: '733675', NAME: 'Asesora', LAST_NAME: 'Prueba', ACTIVE: true, UF_DEPARTMENT: [511] }];
+  _limpiarCacheListaBlanca();
+  _vaciarCacheUsuarios();
+  llamadas.length = 0;
+  auditorias.length = 0;
+  const ev: any = eventoDe(790, '1800090', '767389', 'chat-solo-lead');
+  ev.body.data.PARAMS.CHAT_ENTITY_DATA_2 = 'LEAD|5001|COMPANY|0|CONTACT|0|DEAL|0';
+  botMessageHandler(ev, res);
+  await esperar(() => auditorias.some((a) => a.detail?.motivo === 'linea_no_permitida'));
+  const busqueda = llamadas.find((c) => c.method === 'crm.deal.list');
+  assert.equal(busqueda?.params.filter.LEAD_ID, 5001, 'busca la negociación que salió del lead');
+  assert.equal(llamadas.find((c) => c.method === 'imopenlines.bot.session.transfer')?.params.USER_ID, 733675);
+  assert.equal(llamadas.some((c) => c.method === 'imopenlines.bot.session.operator'), false, 'no pasa por la cola');
+
+  Object.assign(config, { openlinesLineasPermitidas: antes.lineas, derivarATodo: antes.derivar, embudosPropios: antes.embudos });
+  dialogEntityId = '';
+  prospecto = {};
+  negociacionesListadas = [];
   usuarioDelPortal = [];
   _limpiarCacheListaBlanca();
   _vaciarCacheUsuarios();

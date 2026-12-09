@@ -422,7 +422,7 @@ test('soporte a estudiante: la derivación va a SU Advisor, sin tocar la negocia
 // ── A quién va el CHAT al derivar (03-11-2026) ───────────────────────────────────────────────────
 // La negociación y la tarea quedaban con el punto de entrada, pero el chat iba a la cola de la línea
 // y Bitrix se lo daba a cualquiera de sus operadores. Ahora, sin asesor vigente, va a esa persona.
-test('escalar sin asesor vigente: el chat va al punto de entrada; con asesor vigente, a la cola', async () => {
+test('escalar sin asesor vigente: el chat va al punto de entrada; con asesor vigente, a ese asesor', async () => {
   const { config } = await import('../src/config');
   const antes = { dias: config.horarioAsesoresDias, ini: config.horarioAsesoresInicio, fin: config.horarioAsesoresFin };
   // El equipo trabaja a toda hora: así no se retiene el chat por la hora en que corra la prueba.
@@ -444,7 +444,7 @@ test('escalar sin asesor vigente: el chat va al punto de entrada; con asesor vig
   assert.equal(await escalar({ deal: 8004 }), 1313, 'negociación cerrada');
   reset();
   deals[8001] = { CATEGORY_ID: '135', ASSIGNED_BY_ID: '685357', TITLE: 'x' };
-  assert.equal(await escalar({ deal: 8001 }), 0, 'con asesor vigente sigue yendo a la cola, como antes');
+  assert.equal(await escalar({ deal: 8001 }), 685357, 'con asesor vigente, a ese asesor: la cola de la línea 31 es solo la coordinadora (09-12-2026)');
 
   Object.assign(config, { horarioAsesoresDias: antes.dias, horarioAsesoresInicio: antes.ini, horarioAsesoresFin: antes.fin });
 });
