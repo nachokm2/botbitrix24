@@ -268,8 +268,9 @@ export async function aplicarReparto(
     }
     await esperar(PAUSA_MS);
     if (!error) {
-      const d = await dialogoDeSesion(c.sesion, auth).catch(() => null);
-      const quien = d ? await quienLaTiene(c.chatId, d.owner, auth).catch(() => -1) : -1;
+      // Por el chat y no por la sesión: en los chats puntuales la sesión puede no conocerse.
+      const d = await callBitrix<any>('imopenlines.dialog.get', { CHAT_ID: c.chatId }, auth).catch(() => null);
+      const quien = d ? await quienLaTiene(c.chatId, Number(d?.owner ?? 0), auth).catch(() => -1) : -1;
       if (quien !== c.asesor) error = `Bitrix aceptó el traspaso pero el chat quedó con ${quien === -1 ? 'quién sabe' : quien || 'la cola'}`;
     }
     if (error) fallos.push({ ...c, error: error.slice(0, 300) });
@@ -436,6 +437,21 @@ export async function repartirChatsManual(req: Request, res: Response) {
   const auth = st.installAuth ?? st.auth;
   if (!auth) return res.status(400).json({ ok: false, error: 'Sin auth de Bitrix' });
   if (req.query.tomar) return res.json(await tomarChats(String(req.query.tomar), auth));
+  // ?pasar=<chat>,<chat>&a=<usuario>: traspasa chats puntuales a una persona (p. ej. estudiantes a su
+  // Advisor, que sale del tipo de programa y no del responsable del embudo 107).
+  if (req.query.pasar && Number(req.query.a)) {
+    const asesor = Number(req.query.a);
+    const lista = String(req.query.pasar)
+      .split(',')
+      .map((x) => Number(x.replace(/\D/g, '')))
+      .filter(Boolean)
+      .slice(0, 50);
+    const r = await aplicarReparto(
+      auth,
+      lista.map((chatId) => ({ chatId, sesion: 0, entidad: '-', asesor, porque: 'dueño de la negociación' as const })),
+    );
+    return res.json({ ok: true, ...r });
+  }
   if (req.query.chats) {
     const op = Number(req.query.operador ?? config.derivarATodo) || 0;
     const r = await repartirChatsPuntuales(String(req.query.chats), op, String(req.query.ejecutar ?? '') === '1', auth);

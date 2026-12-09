@@ -63,7 +63,7 @@ async function crm(method: string, params: any) {
   llamadas.push({ method, params });
   if (method === 'crm.activity.list') return actividades.filter((a) => Number(a.ID) > Number(params.filter['>ID'] ?? 0));
   if (method === 'imopenlines.dialog.get') {
-    const s = Number(params.SESSION_ID);
+    const s = params.SESSION_ID ? Number(params.SESSION_ID) : Number(params.CHAT_ID) - 100000;
     return { id: 100000 + s, owner: dueno[s] };
   }
   if (method === 'imopenlines.operator.transfer') {
