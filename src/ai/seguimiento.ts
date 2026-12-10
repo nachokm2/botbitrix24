@@ -1477,7 +1477,15 @@ async function barrerRecordatorios(key: string, etapaFija?: 1 | 2): Promise<void
         detail: { etapa: `recordatorio_${etapa}`, err: String(e) },
       }).catch(() => {});
       log.warn('barrerRecordatorios: falló para un diálogo', { err: String(e), dialogId, key });
-      // Un envío fallido no corta la secuencia: el paso siguiente lo vuelve a intentar.
+      // «CANCELED No puede enviar mensajes al chat especificado»: el chat ya lo tiene una persona en
+      // Bitrix y el bot no puede escribir ahí. Los pasos siguientes fallarían igual: 9 intentos en 4
+      // chats entre el 09 y el 10-12-2026. La secuencia se corta.
+      if (/\bCANCELED\b|No puede enviar mensajes al chat/i.test(String(e))) {
+        await cancelarSeguimiento(dialogId).catch(() => {});
+        await audit({ type: 'seguimiento_omitido', dialogId, detail: { etapa, motivo: 'chat_con_una_persona' } }).catch(() => {});
+        continue;
+      }
+      // Cualquier otro fallo no corta la secuencia: el paso siguiente lo vuelve a intentar.
       if (plan) await avanzarPlan(r, dialogId, plan).catch(() => {});
     }
   }

@@ -19,12 +19,15 @@ process.env.SEGUIMIENTO_SEGUNDO_HORAS = '10';
 process.env.HORARIO_ASESORES_ACTIVO = 'false';
 
 const enviados: Array<{ method: string; params: any }> = [];
+/** Chats que ya tiene una persona en Bitrix: el bot no puede escribir ahí. */
+const chatsConPersona = new Set<string>();
 const consultasCrm: string[] = [];
 let fichaCrm: Record<string, unknown> = {};
 mock.module('../src/bitrix/client.ts', {
   namedExports: {
     callBitrix: async (method: string, params: any) => {
       enviados.push({ method, params });
+      if (method === 'imbot.message.add' && chatsConPersona.has(params.DIALOG_ID)) throw new Error('Bitrix imbot.message.add: CANCELED No puede enviar mensajes al chat especificado.');
       return {};
     },
     callCrm: async (method: string) => {
@@ -602,4 +605,18 @@ test('el recordatorio no habla en plural ni dice que revisó algo', () => {
   assert.ok(seg.problemasDelRecordatorio('Cuando tengas las notas, me avisan y seguimos.').some((p) => /plural/.test(p)));
   assert.ok(seg.problemasDelRecordatorio('Revisé el brochure que te envié y quería contarte algo.').some((p) => /revisó/.test(p)));
   assert.deepEqual(seg.problemasDelRecordatorio('Cuando tengas las notas, me avisas y seguimos.'), []);
+});
+
+// Recordatorios a chats que ya tenía una persona: Bitrix los rechaza con CANCELED y el bot seguía con
+// el paso siguiente (9 intentos en 4 chats, 09 y 10-12-2026).
+test('si Bitrix rechaza el recordatorio porque el chat lo tiene una persona, la secuencia se corta', async () => {
+  await conversacionRespondida('c-con-persona');
+  chatsConPersona.add('c-con-persona');
+  try {
+    await correrPaso('c-con-persona');
+    assert.equal(omitido('c-con-persona'), 'chat_con_una_persona');
+    assert.ok(sinNadaAgendado('c-con-persona'), 'no quedan pasos agendados');
+  } finally {
+    chatsConPersona.delete('c-con-persona');
+  }
 });

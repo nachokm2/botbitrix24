@@ -25,6 +25,7 @@ const usuarios: Record<number, any> = {
 };
 let deals: Record<number, any> = {};
 let dealsPorContacto: Record<number, any[]> = {};
+let dealsPorLead: Record<number, any[]> = {};
 let crmCaido = false;
 let rechazaTraspaso = false;
 
@@ -34,7 +35,7 @@ async function crm(method: string, params: any) {
   if (method === 'imopenlines.bot.session.transfer' && rechazaTraspaso) throw new Error('OPERATOR_WRONG You cannot redirect to this operator');
   if (method === 'user.get') return [usuarios[params.ID]].filter(Boolean);
   if (method === 'crm.deal.get') return deals[params.id] ?? {};
-  if (method === 'crm.deal.list') return dealsPorContacto[params.filter?.CONTACT_ID] ?? [];
+  if (method === 'crm.deal.list') return params.filter?.LEAD_ID ? (dealsPorLead[params.filter.LEAD_ID] ?? []) : (dealsPorContacto[params.filter?.CONTACT_ID] ?? []);
   if (method === 'tasks.task.add') return { task: { id: 77 } };
   return {};
 }
@@ -63,6 +64,7 @@ function reset() {
   auditorias.length = 0;
   deals = {};
   dealsPorContacto = {};
+  dealsPorLead = {};
   crmCaido = false;
   rechazaTraspaso = false;
   // Las pruebas cambian la ficha de una misma Advisor (activa, correo, móvil): sin esto, getUsuarios
@@ -495,4 +497,22 @@ test('información institucional: un tema que no existe devuelve la instrucción
   assert.equal(r.ok, false);
   assert.equal(r.error, 'TEMA_DESCONOCIDO');
   assert.match(r.instruccion, /NO lo inventes/);
+});
+
+// En el primer mensaje el chat solo tiene el LEAD (a nombre de la coordinadora), aunque un robot ya lo
+// convirtió en negociación y la asignó a un asesor. El bot se presentaba como la coordinadora en 179 de
+// 196 chats de los anuncios (07 al 10-12-2026).
+test('identidad: con solo el lead, adopta al asesor de la negociación que salió de él', async () => {
+  reset();
+  dealsPorLead[7001] = [{ ID: '9101', CATEGORY_ID: '73', ASSIGNED_BY_ID: '479297', CLOSED: 'N' }];
+  const id = await getIdentidadAsesor({ lead: 7001 }, auth);
+  assert.equal(id?.nombre, 'Advisor Uno');
+  const busqueda = de('crm.deal.list')[0];
+  assert.equal(busqueda.params.filter.LEAD_ID, 7001);
+});
+
+test('identidad: sin negociación propia que salga del lead, manda el lead como antes', async () => {
+  reset();
+  const id = await getIdentidadAsesor({ lead: 7002 }, auth);
+  assert.equal(id, null, 'el lead del mock no tiene responsable');
 });

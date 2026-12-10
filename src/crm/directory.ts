@@ -206,6 +206,32 @@ const identidadCacheK = new Map<string, { at: number; valor: IdentidadAsesor | n
 // haya entregado (ver getUsuarios).
 export type IdentidadAsesor = { nombre: string; email?: string; telefono?: string; formulario?: string; cargo?: string };
 
+/** La negociación de un embudo de esta marca que salió del lead (la más nueva) o, si no, la abierta
+ *  más nueva del contacto. null si no hay, si la marca no declara embudos propios o si Bitrix falla
+ *  (entonces manda el lead o el contacto, como antes). */
+async function negociacionPropiaDe(entidades: { lead?: number; contact?: number }, auth: Auth): Promise<any | null> {
+  if (!config.embudosPropios.length) return null;
+  const select = ['ID', 'ASSIGNED_BY_ID', 'CATEGORY_ID', 'CLOSED'];
+  const order = { ID: 'DESC' };
+  try {
+    if (entidades.lead) {
+      const r = await callCrm<any[]>('crm.deal.list', { filter: { LEAD_ID: entidades.lead, CATEGORY_ID: config.embudosPropios }, select, order }, auth);
+      if (Array.isArray(r) && r.length) return r[0];
+    }
+    if (entidades.contact) {
+      const r = await callCrm<any[]>(
+        'crm.deal.list',
+        { filter: { CONTACT_ID: entidades.contact, CATEGORY_ID: config.embudosPropios, CLOSED: 'N' }, select, order },
+        auth,
+      );
+      if (Array.isArray(r) && r.length) return r[0];
+    }
+  } catch (e) {
+    log.warn('negociacionPropiaDe falló; se usa el lead o el contacto', { err: String(e) });
+  }
+  return null;
+}
+
 /** Nombre, correo y teléfono del responsable de una NEGOCIACIÓN, un LEAD o un CONTACTO — en ese orden
  *  de preferencia. El lead importa: la mitad de las conversaciones nuevas de WhatsApp entran como
  *  lead sin negociación todavía, y mirando solo deals el bot se quedaba sin asesor que adoptar y se
@@ -229,7 +255,13 @@ export async function getIdentidadAsesor(
 
   let valor: IdentidadAsesor | null = null;
   try {
-    const r = await callCrm<any>(metodo[0], { id: metodo[1] }, auth);
+    // Un chat nuevo de WhatsApp queda pegado al LEAD, que está a nombre de la coordinadora, aunque un
+    // robot lo convierta en negociación en el mismo segundo y la asigne a un asesor. Leyendo el lead,
+    // el bot se presentaba como Danna en 179 de 196 chats de los anuncios, y en 77 después escribía el
+    // asesor de la negociación: la persona veía dos nombres (07 al 10-12-2026). Manda la negociación
+    // de esta marca que salió del lead (o la abierta del contacto).
+    const negociacion = metodo[0] === 'crm.deal.get' ? null : await negociacionPropiaDe(entidades, auth);
+    const r = negociacion ?? (await callCrm<any>(metodo[0], { id: metodo[1] }, auth));
     // Una negociación de OTRO embudo (otra marca del mismo portal) no presta su responsable: el bot
     // de Carver se presentaba con el nombre de un ejecutivo de Postgrados cuando Bitrix enlazaba el
     // chat a una ficha vieja de esa persona.
