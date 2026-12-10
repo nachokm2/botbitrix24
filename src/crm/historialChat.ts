@@ -30,7 +30,13 @@ function limpiar(texto: string): string {
     .trim();
 }
 
-export type HistorialPrevio = { instruccion: string; transcripcion: string };
+export type HistorialPrevio = {
+  instruccion: string;
+  transcripcion: string;
+  /** El bot o una persona del equipo ya le había escrito a la persona en este chat: no hay que volver a
+   *  presentarse. Los avisos del sistema y las plantillas (que llegan a nombre del cliente) no cuentan. */
+  yaHablamos?: boolean;
+};
 
 /**
  * Devuelve el historial previo del chat, o null si no hay nada que aportar.
@@ -45,6 +51,7 @@ export async function leerHistorialPrevio(
   clientId: string | undefined,
   auth: Auth,
   msgIdActual?: any,
+  botId?: string | number,
 ): Promise<HistorialPrevio | null> {
   if (!dialogId) return null;
   let crudo: any;
@@ -64,6 +71,7 @@ export async function leerHistorialPrevio(
   const ordenados = [...lista].reverse();
   const lineas: string[] = [];
   let huboEquipo = false;
+  let yaHablamos = false;
 
   for (const m of ordenados) {
     // El mensaje que acaba de llegar ya va como turno del usuario: incluirlo acá lo duplicaría.
@@ -73,6 +81,8 @@ export async function leerHistorialPrevio(
     const autor = String(m.author_id ?? m.AUTHOR_ID ?? '');
     const esCliente = Boolean(clientId) && autor === clientId;
     if (!esCliente) huboEquipo = true;
+    // El bot, o (si se sabe quién es el cliente) una persona: no el sistema, que escribe con autor 0.
+    if ((botId && autor === String(botId)) || (clientId && !esCliente && autor !== '0' && autor !== '')) yaHablamos = true;
     // Con `recortar` y no con `slice`: el corte no puede caer en medio de un emoji (ver core/textoSeguro.ts).
     const recorte = recortar(texto, LARGO_MAX_MENSAJE);
     lineas.push(`${esCliente ? 'Cliente' : 'Equipo'}: ${recorte}`);
@@ -94,5 +104,5 @@ export async function leerHistorialPrevio(
       'que el cliente ya respondió más abajo.';
 
   log.info('historial previo del chat cargado', { dialogId, mensajes: lineas.length, huboEquipo });
-  return { instruccion, transcripcion: bloque };
+  return { instruccion, transcripcion: bloque, yaHablamos };
 }

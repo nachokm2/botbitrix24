@@ -95,3 +95,17 @@ test('mensajes de sistema sin texto se descartan', async () => {
   const h = await leerHistorialPrevio('chat9', '55', auth);
   assert.equal(h!.transcripcion, 'Cliente: Hola');
 });
+
+// El bot volvía a presentarse («Hola, Lady. Soy Danna Verdugo…») cuando la persona contestaba otro día,
+// porque su memoria ya se había borrado (10 chats de los anuncios, 07 al 09-12-2026).
+test('yaHablamos: el bot o una persona ya le escribió; el sistema y la persona sola no cuentan', async () => {
+  fallar = false;
+  respuesta = { messages: [msg(3, '55', 'Gracias'), msg(2, '800185', 'Hola, soy Danna'), msg(1, '0', 'La conversación inició')] };
+  assert.equal((await leerHistorialPrevio('chat9', '55', auth, undefined, 800185))?.yaHablamos, true, 'el bot ya habló');
+
+  respuesta = { messages: [msg(2, '55', 'Hola'), msg(1, '0', 'Consulta asignada a Carver University')] };
+  assert.equal((await leerHistorialPrevio('chat9', '55', auth, undefined, 800185))?.yaHablamos, false, 'solo el sistema y la persona');
+
+  respuesta = { messages: [msg(2, '668179', 'Hola, te cuento del programa'), msg(1, '55', 'Hola')] };
+  assert.equal((await leerHistorialPrevio('chat9', '55', auth, undefined, 800185))?.yaHablamos, true, 'un asesor ya le escribió');
+});

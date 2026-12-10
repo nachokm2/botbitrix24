@@ -552,3 +552,54 @@ test('al reactivar una derivación que nadie tomó, la ventana corre desde el ú
   assert.equal(snap.clienteAt, hace6h);
   assert.match(snap.transcript, /Le reservo el cupo/);
 });
+
+// Revisión de los chats de los anuncios (09-12-2026).
+test('quien escribió de madrugada no recibe los recordatorios pegados a la mañana', () => {
+  config.seguimientoHoraInicio = 9;
+  config.seguimientoHoraFin = 21;
+  try {
+    // Un instante en punto a la 1:00 de Chile.
+    let t = Date.now() - (Date.now() % 3600_000);
+    while (seg.horaEnChile(new Date(t)) !== 1) t += 3600_000;
+    const antes = seg.planDeRecordatorios(t, [3, 5, 7, 9, 23]);
+    const ahora = seg.planDeRecordatorios(t, [3, 5, 7, 9, 23], seg.proximoHorarioPermitido, seg.SEPARACION_TRAS_LA_NOCHE_MS);
+    assert.ok(ahora.length < antes.length, `antes ${antes.length}, ahora ${ahora.length}`);
+    for (let i = 1; i < ahora.length; i++) {
+      const h = seg.horaEnChile(new Date(ahora[i - 1]));
+      if (h >= 9) assert.ok(ahora[i] - ahora[i - 1] >= 4 * 3600_000 || i === ahora.length - 1, 'separados al menos 4 h');
+    }
+    for (const p of ahora) assert.ok(p - t <= 23.5 * 3600_000, 'dentro de la ventana de 24 h');
+  } finally {
+    config.seguimientoHoraInicio = 0;
+    config.seguimientoHoraFin = 24;
+  }
+});
+
+test('si la persona dijo cuándo retoma, no se le mandan recordatorios', () => {
+  assert.equal(seg.dijoCuandoRetoma('Danna hablamos el miércoles\nAcá en Bogotá es noche de velitas 🕯️🎄\nMañana es festivo 😸'), true);
+  assert.equal(seg.dijoCuandoRetoma('Mañana te escribo'), true);
+  assert.equal(seg.dijoCuandoRetoma('La próxima semana te confirmo'), true);
+  assert.equal(seg.dijoCuandoRetoma('Lo reviso el fin de semana'), true);
+  assert.equal(seg.dijoCuandoRetoma('Lo voy a pensar'), false, 'sin fecha no cuenta');
+  assert.equal(seg.dijoCuandoRetoma('¿Puedo confirmar mañana?'), false, 'una pregunta no cuenta');
+  assert.equal(seg.dijoCuandoRetoma('Casa mañana'), false);
+  const conversacion = [
+    'Cliente: Dura 12 meses? 150 dólares mensuales?',
+    'Bot: Sí, son 12 meses y 12 cuotas de USD 150.',
+    'Cliente: Danna hablamos el miércoles\nAcá en Bogotá es noche de velitas',
+    'Cliente: Gracias',
+  ].join('\n');
+  assert.equal(seg.motivoPorLoConversado(conversacion, true), 'retoma_despues');
+});
+
+test('«Qué fastidio» a los recordatorios corta la secuencia', () => {
+  assert.equal(seg.esRechazo('Qué fastidio'), true);
+  assert.equal(seg.esRechazo('Ya basta'), true);
+  assert.equal(seg.esRechazo('Qué lata que el festivo me deje sin clases, ¿cuándo empieza el programa?'), false);
+});
+
+test('el recordatorio no habla en plural ni dice que revisó algo', () => {
+  assert.ok(seg.problemasDelRecordatorio('Cuando tengas las notas, me avisan y seguimos.').some((p) => /plural/.test(p)));
+  assert.ok(seg.problemasDelRecordatorio('Revisé el brochure que te envié y quería contarte algo.').some((p) => /revisó/.test(p)));
+  assert.deepEqual(seg.problemasDelRecordatorio('Cuando tengas las notas, me avisas y seguimos.'), []);
+});

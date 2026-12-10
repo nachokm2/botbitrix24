@@ -87,6 +87,9 @@ const PLAN_TTL_SEC = 2 * 24 * 3600;
 // Entre dos recordatorios de la secuencia, como mínimo. Cuando la noche corre varios a la mañana,
 // sin esto saldrían todos juntos a las 9:00.
 const SEPARACION_MIN_MS = 2 * 3600_000;
+// Si la noche ya corrió un recordatorio a la mañana, los que siguen van más separados: con 2 h, a quien
+// escribió de madrugada le llegaban cuatro entre las 9:05 y las 15:05 (chat 1661001, 08-12-2026).
+export const SEPARACION_TRAS_LA_NOCHE_MS = 4 * 3600_000;
 
 type Snapshot = { transcript: string; clienteAt: number; sesion: string | null };
 /** `id` es el instante en que se programó: distingue esta secuencia de la que la reemplace si el
@@ -325,6 +328,16 @@ export function problemasDelRecordatorio(texto: string): string[] {
     p.push('usa voseo («podés», «querés», «escribime»); tutea con tú: «puedes», «quieres», «escríbeme»');
   }
   if (/^\W*(veo|noto|entiendo) que\b/i.test(t)) p.push('empieza con "Veo que", "Noto que" o "Entiendo que"');
+  // Revisión de los chats de los anuncios (09-12-2026): «cuando tengas las notas, me avisan» (plural, a
+  // una sola persona) y «Revisé el brochure que te envié» (el bot no revisa nada entre un mensaje y otro).
+  if (marca.trato === 'tu' && /\b(me|nos) (avisan|escriben|cuentan|confirman|dicen|comentan)\b/i.test(t)) {
+    p.push('habla en plural («me avisan»); es una sola persona: «me avisas», «me escribes»');
+  }
+  // «Revisé» con tilde (primera persona); «Revise el programa» es otra cosa. Sin \b al final: en
+  // JavaScript \b no trata la «é» como letra.
+  if (/(^|[^a-záéíóúñ])revisé(?![a-záéíóúñ])|\b(estuve|estaba) revisando\b|\bvolv[ií] a revisar\b/i.test(t)) {
+    p.push('dice que revisó algo; es un recordatorio: no cuentes lo que hiciste, retoma la conversación');
+  }
   if (/\b(el|la) cliente\b|aqu[ií] (va|est[aá]) (el|un) (mensaje|seguimiento)|mensaje de seguimiento|seguimiento:/i.test(t)) {
     p.push('habla de la persona en tercera persona o deja ver instrucciones internas');
   }
@@ -590,6 +603,8 @@ export function esRechazo(texto: string): boolean {
     /\bno (escribir|enviar|mandar|molestar|llamar|contactar)(me|nos)? (mas|nada|mensajes)\b/.test(t) ||
     /\b(x|por|pr) ahora no\b/.test(t) ||
     /\bhasta aqui quedamos\b/.test(t) ||
+    // Fastidio por la insistencia: «Qué fastidio» a los recordatorios (chat 1660963, 08-12-2026).
+    (t.split(/\s+/).length <= 8 && /\b(que (fastidio|lata|molestia|pesad[oa]s?|insistencia|cansancio|hostigamiento)|ya basta|basta ya|que insistentes?)\b/.test(t)) ||
     (t.split(/\s+/).length <= 8 &&
       /\b(esta|estan) equivocad[oa]s?\b|\bnumero equivocado\b|\bme equivoque\b|\bno soy (esa|la) persona\b|\bpersona equivocada\b|\bwrong (number|person)\b/.test(t)) ||
     // Corto: «No quiero estudiar mucho tiempo, ya tengo 55 años» es una condición, no una baja (1626191).
@@ -631,6 +646,26 @@ export function esSoloCortesia(mensaje: string): boolean {
   return t.every((w) => CORTESIA.has(w));
 }
 
+/**
+ * ¿La persona dijo cuándo retoma la conversación? «hablamos el miércoles», «mañana te escribo», «la
+ * próxima semana te confirmo». Andrea lo dijo y le siguieron llegando recordatorios; contestó «Qué
+ * fastidio… mañana es miércoles y no entienden» (chat 1660963, 08-12-2026). Además, pasado mañana ya
+ * está fuera de la ventana de 24 h de WhatsApp: el recordatorio no le llegaría ese día. Un «lo pienso»
+ * sin fecha no cuenta: ahí el recordatorio sí ayuda.
+ */
+export function dijoCuandoRetoma(texto: string): boolean {
+  const t = (respuestaAPlantilla(texto) ?? texto)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (/\?/.test(t)) return false;
+  const VERBO =
+    /\b(hablamos|conversamos|seguimos|retomamos|nos (hablamos|vemos|escribimos|comunicamos)|(te|le|les) (escribo|escribire|aviso|avisare|confirmo|confirmare|cuento|contare|llamo|llamare|respondo|respondere|hablo)|lo (veo|reviso|converso|hablo|decido|pienso)|(yo )?(escribo|aviso|confirmo|llamo|contacto|reviso))\b/;
+  const CUANDO =
+    /\b(manana|pasado manana|el (lunes|martes|miercoles|jueves|viernes|sabado|domingo)|(este|el proximo|el otro) (lunes|martes|miercoles|jueves|viernes|sabado|domingo|fin de semana|mes)|la (proxima|otra) semana|el fin de semana|fin de mes|a fin de mes|en (unos|un par de|dos|tres|algunos) dias|despues de (las fiestas|fin de ano|navidad|ano nuevo)|en (enero|febrero|marzo)|mas adelante|en la semana)\b/;
+  return VERBO.test(t) && CUANDO.test(t);
+}
+
 /** Los mensajes de la persona y del bot en la conversación, en orden. Se corta solo antes de
  *  "Cliente:" o "Bot:", porque un mensaje puede tener varias líneas (la respuesta a una plantilla). */
 function turnosDe(conversacion: string): Array<{ quien: 'Cliente' | 'Bot'; texto: string }> {
@@ -647,7 +682,10 @@ function turnosDe(conversacion: string): Array<{ quien: 'Cliente' | 'Bot'; texto
  *   que vienen después, es un no. Antes se miraba solo el último mensaje: «no estoy interesado» y
  *   luego «Gracias» dejaba pasar los cinco recordatorios (chat 1595779, 10-11-2026).
  */
-export function motivoPorLoConversado(conversacion: string, conRechazo: boolean): 'baja_prometida' | 'rechazo' | null {
+export function motivoPorLoConversado(
+  conversacion: string,
+  conRechazo: boolean,
+): 'baja_prometida' | 'rechazo' | 'retoma_despues' | null {
   const turnos = turnosDe(conversacion);
   if (turnos.filter((x) => x.quien === 'Bot').slice(-3).some((x) => prometioNoEscribir(x.texto))) return 'baja_prometida';
   if (!conRechazo) return null;
@@ -655,6 +693,7 @@ export function motivoPorLoConversado(conversacion: string, conRechazo: boolean)
   for (const m of delCliente.slice(-4).reverse()) {
     if (esSoloCortesia(m)) continue;
     if (esRechazo(m)) return 'rechazo';
+    if (dijoCuandoRetoma(m)) return 'retoma_despues';
     // Un mensaje que vuelve a hablar del programa, o largo, reabre la conversación: manda lo último.
     // Uno corto y neutro («Thanks for the information, bye», un enlace suelto) no borra el no que lo
     // precede: «No Gracias» y después «Thanks You for information… Bye» recibió cinco recordatorios
@@ -886,18 +925,29 @@ function ultimoHorarioPermitidoHasta(hasta: number, desde: number, permitir: (d:
  *  - El que ya no cabe antes del último se omite: mejor cuatro mensajes que dos pegados.
  *  Con una sola etapa es el recordatorio de siempre: a su hora o a la próxima permitida.
  *  `permitir`: la franja en que se puede escribir (en el modo internacional, la de India). */
-export function planDeRecordatorios(desde: number, horas: number[], permitir: (d: Date) => Date = proximoHorarioPermitido): number[] {
+export function planDeRecordatorios(
+  desde: number,
+  horas: number[],
+  permitir: (d: Date) => Date = proximoHorarioPermitido,
+  /** Separación después de un recordatorio que la noche corrió a la mañana. Latinoamérica usa
+   *  SEPARACION_TRAS_LA_NOCHE_MS; el modo internacional, la de siempre. */
+  separacionTrasLaNoche = SEPARACION_MIN_MS,
+): number[] {
   if (!horas.length) return [];
   const horaFinal = Math.min(horas[horas.length - 1], VENTANA_WHATSAPP_MS / 3600_000);
   if (horas.length === 1) return [permitir(new Date(desde + horaFinal * 3600_000)).getTime()];
   const ultimo = ultimoHorarioPermitidoHasta(desde + horaFinal * 3600_000, desde, permitir);
   const pasos: number[] = [];
   let previo = Number.NEGATIVE_INFINITY;
+  let separacion = SEPARACION_MIN_MS;
   for (const h of horas.slice(0, -1)) {
-    const t = permitir(new Date(Math.max(desde + h * 3600_000, previo + SEPARACION_MIN_MS))).getTime();
-    if (ultimo === null ? t - desde > VENTANA_WHATSAPP_MS : t > ultimo - SEPARACION_MIN_MS) break;
+    const nominal = Math.max(desde + h * 3600_000, previo + separacion);
+    const t = permitir(new Date(nominal)).getTime();
+    if (ultimo === null ? t - desde > VENTANA_WHATSAPP_MS : t > ultimo - separacion) break;
     pasos.push(t);
     previo = t;
+    // Corrido más de una hora por el horario: desde aquí, más aire entre uno y otro.
+    if (t - nominal > 3600_000) separacion = Math.max(separacion, separacionTrasLaNoche);
   }
   if (ultimo !== null && ultimo > Math.max(previo, desde)) pasos.push(ultimo);
   return pasos;
@@ -942,7 +992,7 @@ export async function programarSeguimiento(
       // corren junto a ella: limpiarlas aquí también vacía lo que quedó agendado antes del cambio.
       // Al reactivar, los pasos cuya hora ya pasó se saltan: no salen todos de golpe.
       const horas = marca.guardRespuesta ? horasConHolgura(config.seguimientoEtapasHoras, `${dialogId}:${ahora}`) : config.seguimientoEtapasHoras;
-      const pasos = planDeRecordatorios(desde, horas).filter((p) => desde === ahora || p > ahora);
+      const pasos = planDeRecordatorios(desde, horas, proximoHorarioPermitido, SEPARACION_TRAS_LA_NOCHE_MS).filter((p) => desde === ahora || p > ahora);
       await r.zrem(DUE_KEY, dialogId).catch(() => {});
       await r.zrem(SEGUNDO_KEY, dialogId).catch(() => {});
       // El último paso lleva el contacto del asesor a cargo: hace falta saber de qué negociación es,

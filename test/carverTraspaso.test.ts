@@ -577,3 +577,34 @@ test('sin ANUNCIOS_CON_BOT, una línea fuera de la lista no espera ningún aviso
   dialogEntityId = '';
   _limpiarCacheListaBlanca();
 });
+
+// Una persona con el teclado roto mandó 33 mensajes ilegibles y el bot contestó cada uno (chat 1660587,
+// 07 y 08-12-2026). Ahora contesta los dos primeros, pidiendo que escriba de nuevo, y después calla
+// hasta que llegue algo que se entienda.
+test('mensajes ilegibles seguidos: contesta dos y después calla, hasta que llega uno legible', async () => {
+  const { _limpiarCacheOperadores } = await import('../src/crm/operadorEnChat');
+  _limpiarCacheOperadores();
+  participantes = [
+    { id: 800185, bot: true, name: 'Carver University' },
+    { id: 767389, extranet: true, name: 'cliente' },
+  ];
+  turnos = 0;
+  auditorias.length = 0;
+  const enviar = async (n: number, texto: string) => {
+    const e: any = eventoDe(7300 + n, '1990001', '767389', 'chat-ilegible');
+    e.body.data.PARAMS.MESSAGE = texto;
+    const antes = turnos;
+    const auditAntes = auditorias.length;
+    botMessageHandler(e, res);
+    await esperar(() => turnos > antes || auditorias.slice(auditAntes).some((a) => a.type === 'ilegible_sin_respuesta'));
+  };
+  await enviar(1, 'Fo9fr7r9ot9g9g9g9');
+  await enviar(2, 'Ff9f99ff99f0g9f');
+  assert.equal(turnos, 2, 'los dos primeros se contestan');
+  await enviar(3, 'F9r9e9r9r tt');
+  assert.equal(turnos, 2, 'el tercero no');
+  assert.ok(auditorias.some((a) => a.type === 'ilegible_sin_respuesta'));
+  await enviar(4, 'Hola, quiero información de la maestría');
+  assert.equal(turnos, 3, 'uno legible se contesta');
+  _limpiarCacheOperadores();
+});

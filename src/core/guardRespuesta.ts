@@ -54,7 +54,7 @@ export function detectarTuteo(texto: string): string[] {
 // "tiene", "puede", "le aviso al área", "escribirle a admisión". "Ustedes" tampoco: es el plural de
 // quien tutea.
 const USTED =
-  /\b(usted|ud|cuenteme|digame|escribame|aviseme|permitame|confirmeme|indiqueme|compartame|envieme|dejeme|disculpe|perdone|fijese|no se preocupe|ayudarle|acompanarle|orientarle|confirmarle|recordarle|le (comento|cuento|dejo|confirmo|ayudo|acompano|comparto|recuerdo|explico|detallo|agradezco|felicito|parece|pareceria|interesa|interesaria|gustaria|sirve|serviria|acomoda|acomodaria|queda|quedo|quedaron))\b/g;
+  /\b(usted|ud|cuenteme|digame|escribame|aviseme|permitame|confirmeme|indiqueme|compartame|envieme|dejeme|disculpe|perdone|fijese|no se preocupe|ayudarle|acompanarle|orientarle|confirmarle|recordarle|le (comento|cuento|dejo|confirmo|ayudo|acompano|comparto|recuerdo|explico|detallo|agradezco|felicito|parece|pareceria|interesa|interesaria|gustaria|sirve|serviria|acomoda|acomodaria|queda|quedo|quedaron|presento|muestro))\b/g;
 
 /** Las palabras que delatan "usted" en un texto, sin repetir. Vacío si tutea. */
 export function detectarUsted(texto: string): string[] {
@@ -127,6 +127,8 @@ export type ContextoGuard = {
   /** La derivación es interna: el bot habla como el asesor a cargo y no anuncia que pasó el caso a
    *  otro (ver DERIVACION_CARVER en core/promptObjeciones.ts). */
   derivacionInterna?: boolean;
+  /** En este turno se llamó a escalar_a_humano: hay alguien detrás del «te respondo por aquí». */
+  derivoEnElTurno?: boolean;
 };
 
 // Anuncia una derivación: "lo he escalado al equipo de soporte", "un asesor lo contactará", "le
@@ -215,20 +217,33 @@ export function guardarRespuesta(textoOriginal: string, ctx: ContextoGuard): Res
   }
 
   // 2c) La derivación no se anuncia. Estaba en el prompt y aun así salió "Jimena, lo he escalado al
-  // equipo de soporte" (chat 1383805, 31-10-2026). La primera frase que la anuncia se cambia por el
-  // compromiso en primera persona; si hay más, se quitan.
+  // equipo de soporte" (chat 1383805, 31-10-2026). Si en el turno de verdad se derivó, la primera
+  // frase que la anuncia se cambia por el compromiso en primera persona; si hay más, se quitan.
+  //
+  // Si NO se derivó, el anuncio se quita sin poner nada en su lugar: era una oferta («si quieres, te
+  // conecto con un asesor») o algo que no iba a pasar, y cambiarlo por «lo reviso con el área y te
+  // respondo» dejaba una promesa que nadie cumplía pegada a una respuesta que ya estaba completa
+  // («La plataforma es Canvas… Lo reviso con el área que corresponde y te respondo por este medio»,
+  // chats 1661001 y 1662259, 08-12-2026). Solo si el mensaje no era más que el anuncio queda el
+  // compromiso, para no mandar un mensaje vacío.
   if (ctx.derivacionInterna) {
-    const nuevas: string[] = [];
-    let reemplazada = false;
-    for (const f of frases(texto)) {
-      if (!ANUNCIA_DERIVACION.test(norm(f))) {
-        nuevas.push(f);
-      } else if (!reemplazada) {
-        nuevas.push(f.startsWith('\n') ? `\n${COMPROMISO_EN_PRIMERA_PERSONA}` : COMPROMISO_EN_PRIMERA_PERSONA);
-        reemplazada = true;
-      }
-    }
-    if (reemplazada) {
+    const partes = frases(texto);
+    const anuncia = partes.map((f) => ANUNCIA_DERIVACION.test(norm(f)));
+    if (anuncia.some(Boolean)) {
+      const sinAnuncios = partes.filter((_, i) => !anuncia[i]);
+      const quedaAlgo = sinAnuncios.join(' ').trim() !== '';
+      const esOferta = (f: string) =>
+        /\?\s*$|^\s*¿/.test(f) || /\b(si (quieres|prefieres|te parece|gustas|deseas|lo necesitas|lo prefieres)|puedo|podria|podemos)\b/.test(norm(f));
+      const nuevas: string[] = [];
+      let reemplazada = false;
+      partes.forEach((f, i) => {
+        if (!anuncia[i]) return void nuevas.push(f);
+        const compromiso = (ctx.derivoEnElTurno && !esOferta(f)) || !quedaAlgo;
+        if (compromiso && !reemplazada) {
+          nuevas.push(f.startsWith('\n') ? `\n${COMPROMISO_EN_PRIMERA_PERSONA}` : COMPROMISO_EN_PRIMERA_PERSONA);
+          reemplazada = true;
+        }
+      });
       cambios.push('derivacion_anunciada');
       texto = nuevas.join(' ');
     }

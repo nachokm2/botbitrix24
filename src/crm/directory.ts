@@ -9,6 +9,31 @@ import type { BitrixDeal, BitrixUser } from '../bitrix/types';
 
 // Directorio CRM: lectura de negociaciones (deal) y resolución de usuarios/asesores de Bitrix.
 
+
+/**
+ * Nombre y apellido en una sola cadena, sin espacios de más. En Bitrix el nombre de la coordinadora
+ * es «Danna » (con un espacio al final), y el bot se presentaba como «Danna  Verdugo» en 83 mensajes
+ * entre el 07 y el 09-12-2026.
+ */
+export function nombreCompleto(...partes: unknown[]): string {
+  return partes
+    .map((p) => String(p ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** Lo que Bitrix o WhatsApp ponen cuando no saben cómo se llama la persona. */
+const NOMBRE_DE_RELLENO = /^(invitado|invitada|guest|cliente|usuario|user|desconocido|sin nombre|no name|whatsapp|\W+)$/i;
+
+/**
+ * El nombre de la persona para saludarla, o '' si la ficha no trae uno de verdad: con «Invitado» el
+ * bot escribió «Con gusto, Invitado» (chat 1661121, 08-12-2026).
+ */
+export function nombreDeLaPersona(...partes: unknown[]): string {
+  const n = nombreCompleto(...partes);
+  return NOMBRE_DE_RELLENO.test(n) ? '' : n;
+}
+
 export type Responsable = {
   id: number;
   nombre: string;
@@ -102,7 +127,7 @@ export async function getUsuarios(ids: number[], auth: Auth): Promise<Responsabl
       else if (raw && 'result' in raw && Array.isArray(raw.result)) u = raw.result[0];
       else u = raw as BitrixUser;
       if (u && (u.NAME || u.LAST_NAME || u.EMAIL)) {
-        const nombre = [u.NAME, u.LAST_NAME].filter(Boolean).join(' ').trim() || String(u.EMAIL) || `Usuario ${id}`;
+        const nombre = nombreCompleto(u.NAME, u.LAST_NAME) || String(u.EMAIL) || `Usuario ${id}`;
         const email = Array.isArray(u.EMAIL) ? u.EMAIL?.[0]?.VALUE : u.EMAIL;
         // Lo que entregó la coordinación manda sobre la ficha: en Carver el correo de la cuenta suele
         // ser un Gmail personal y el móvil está viejo.
@@ -252,7 +277,7 @@ export async function getDatosConocidos(contactId: number, auth: Auth): Promise<
   let valor: DatosConocidos = {};
   try {
     const c = await callCrm<any>('crm.contact.get', { id: contactId }, auth);
-    const nombre = [c?.NAME, c?.LAST_NAME].filter(Boolean).join(' ').trim();
+    const nombre = nombreDeLaPersona(c?.NAME, c?.LAST_NAME);
     const email = Array.isArray(c?.EMAIL) ? c.EMAIL[0]?.VALUE : undefined;
     const telefono = Array.isArray(c?.PHONE) ? c.PHONE[0]?.VALUE : undefined;
     valor = { nombre: nombre || undefined, email, telefono };
@@ -273,7 +298,7 @@ async function getDatosConocidosLead(leadId: number, auth: Auth): Promise<DatosC
   let valor: DatosConocidos = {};
   try {
     const l = await callCrm<any>('crm.lead.get', { id: leadId }, auth);
-    const nombre = [l?.NAME, l?.LAST_NAME].filter(Boolean).join(' ').trim();
+    const nombre = nombreDeLaPersona(l?.NAME, l?.LAST_NAME);
     const email = Array.isArray(l?.EMAIL) ? l.EMAIL[0]?.VALUE : undefined;
     const telefono = Array.isArray(l?.PHONE) ? l.PHONE[0]?.VALUE : undefined;
     valor = { nombre: nombre || undefined, email, telefono };

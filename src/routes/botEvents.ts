@@ -8,7 +8,8 @@ import { runAgentTurn } from '../ai/agentLoop';
 import { procesarScoring } from '../ai/scoring';
 import { getHistory } from '../ai/memory';
 import { getSession, saveSession, sesionOpenLines, traspasoVigente, marcarTraspaso } from '../session';
-import { once } from '../store/kv';
+import { once, getJson, setJson } from '../store/kv';
+import { esIlegible } from '../core/ilegible';
 import { inc } from '../obs/metrics';
 import { audit } from '../obs/audit';
 import { resolveAllEntities, loadPriorContext, logConversationTurn } from '../crm/chat';
@@ -63,6 +64,9 @@ import {
   ultimoMensajeDelClienteSegunSeguimiento,
 } from '../ai/seguimiento';
 import { getRequestContext, runWithRequestContext } from '../obs/requestContext';
+
+/** Cuántos mensajes ilegibles seguidos se contestan (pidiendo que escriba de nuevo) antes de callar. */
+const ILEGIBLES_ANTES_DE_CALLAR = 2;
 
 // Backpressure: el semáforo acota los turnos concurrentes POR INSTANCIA (decisión deliberada: la
 // contrapresión de recursos es un problema por-réplica; el 429 de Anthropic ya lo maneja el SDK con
@@ -528,7 +532,7 @@ async function handle(req: Request) {
   const [priorContext, historialPrevio] = esNueva
     ? await Promise.all([
         crmEntity ? loadPriorContext(crmEntity, auth) : Promise.resolve(''),
-        leerHistorialPrevio(dialogId, sess.clientId, auth, msgId),
+        leerHistorialPrevio(dialogId, sess.clientId, auth, msgId, botId),
       ])
     : ['', null];
 
@@ -547,6 +551,25 @@ async function handle(req: Request) {
       logText = turnText;
       inc('rafaga');
       log.info('ráfaga: varios mensajes respondidos en un solo turno', { dialogId, mensajes: textos.length });
+    }
+  }
+
+  // Mensajes ilegibles seguidos: el bot pide un par de veces que escriba de nuevo y después se queda
+  // callado hasta que llegue algo que se entienda. Contestó los 33 de una persona con el teclado roto
+  // (chat 1660587, 07 y 08-12-2026). Ver core/ilegible.ts.
+  if (!turnContent && turnText) {
+    const clave = `ilegibles:${dialogId}`;
+    const previos = Number((await getJson<number>(clave).catch(() => 0)) ?? 0);
+    if (esIlegible(turnText)) {
+      const seguidos = previos + 1;
+      await setJson(clave, seguidos, 24 * 3600).catch(() => {});
+      if (seguidos > ILEGIBLES_ANTES_DE_CALLAR) {
+        void cancelarSeguimiento(dialogId);
+        void audit({ type: 'ilegible_sin_respuesta', dialogId, detail: { seguidos } });
+        return log.info('botMessage: mensaje ilegible; el bot ya pidió que escriba de nuevo y no contesta', { dialogId, seguidos });
+      }
+    } else if (previos) {
+      await setJson(clave, 0, 60).catch(() => {});
     }
   }
 

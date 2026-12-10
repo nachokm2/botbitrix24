@@ -436,12 +436,16 @@ export async function runAgentTurn(
   userText: string | any[],
   priorContext = '',
   execTool?: ToolExecutor,
-  historialPrevio?: { instruccion: string; transcripcion: string } | null,
+  historialPrevio?: { instruccion: string; transcripcion: string; yaHablamos?: boolean } | null,
 ): Promise<string> {
   const profile = ctx.profile;
   const exec = execTool ?? ((name, input) => executeTool(name, input, ctx));
   try {
     const history = await getHistory(ctx.conversationId);
+    // Primer mensaje de verdad: sin memoria del bot Y sin que nadie le haya escrito antes en este chat.
+    // Con solo la memoria vacía, el bot volvía a presentarse («Hola, Lady. Soy Danna Verdugo…») cada
+    // vez que la persona contestaba otro día (10 chats de los anuncios, 07 al 09-12-2026).
+    const primerMensaje = history.length === 0 && !historialPrevio?.yaHablamos;
     const messages: any[] = [];
     // El texto del cliente NUNCA va en el system prompt (evita prompt injection persistente vía notas del CRM).
     if (priorContext && history.length === 0) {
@@ -469,7 +473,7 @@ export async function runAgentTurn(
             ...profile,
             systemPrompt:
               profile.systemPrompt +
-              (ctx.identidadAsesor ? bloqueIdentidad(ctx.identidadAsesor, history.length === 0) : '') +
+              (ctx.identidadAsesor ? bloqueIdentidad(ctx.identidadAsesor, primerMensaje) : '') +
               (fichaDelEquipo ? bloqueFichaDelEquipo(fichaDelEquipo) : ''),
           }
         : profile;
@@ -532,7 +536,7 @@ export async function runAgentTurn(
       : text;
     // El primer mensaje del bot dice el nombre del asesor a cargo, aunque el modelo se lo salte
     // (ver core/presentacion.ts).
-    if (marca.sePresentaComoAsesor && ctx.identidadAsesor && history.length === 0) {
+    if (marca.sePresentaComoAsesor && ctx.identidadAsesor && primerMensaje) {
       enviado = asegurarPresentacion(enviado, ctx.identidadAsesor.nombre, marca.organizacion, ctx.datosConocidos?.nombre, ctx.identidadAsesor.cargo);
     }
     // Una clave no se escribe por chat, aunque sea de la misma persona y la haya mandado ella en una
@@ -789,6 +793,9 @@ export async function aplicarGuardian(
     maxCaracteres: marca.maxCaracteresRespuesta || Number.MAX_SAFE_INTEGER,
     crmFallo: escrituraCrmFallida(t.mensajesDelTurno),
     derivacionInterna: marca.sePresentaComoAsesor,
+    derivoEnElTurno: t.mensajesDelTurno.some(
+      (m: any) => Array.isArray(m?.content) && m.content.some((b: any) => b?.type === 'tool_use' && b.name === 'escalar_a_humano'),
+    ),
   };
   const r = guardarRespuesta(texto, ctxGuard);
   let final = r.texto;
