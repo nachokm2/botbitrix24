@@ -4,6 +4,8 @@ import { getRedisClient } from '../store/kv';
 import { getState, type Auth } from '../store';
 import { config } from '../config';
 import { lineaDelChat } from '../core/listaBlanca';
+import { atendidoPorAnuncio } from '../core/botPorAnuncio';
+import { entradaInternacional, modoInternacionalConfigurado } from '../core/internacional';
 import { asesoresDisponibles } from '../core/horarioAsesores';
 import { getSession, saveSession, leerTraspaso, borrarTraspaso, PREFIJO_TRASPASO, type Traspaso } from '../session';
 import { setHistory } from './memory';
@@ -37,6 +39,34 @@ const INTERVALO_MS = 10 * 60_000;
 // Los avisos salen a las 2 h: con un par de cientos de traspasos vigentes, 40 por barrido recorren
 // todos en menos de una hora (unas 3 llamadas a Bitrix por chat).
 const MAX_POR_BARRIDO = 40;
+// Los chats de una línea apagada se descartan sin llamar a Bitrix una vez que se conoce su línea, así
+// que no gastan el cupo de arriba. Este tope es para la primera pasada, en que hay que preguntarla.
+const MAX_DESCARTES_POR_BARRIDO = 200;
+
+// La línea de un chat no cambia nunca: se recuerda, porque el barrido pasa por los mismos chats cada
+// 10 minutos. Con un tope, por si la lista de traspasos crece sin control.
+const lineaPorChat = new Map<string, string>();
+async function lineaRecordada(chatId: string, auth: Auth): Promise<string | null> {
+  const previa = lineaPorChat.get(chatId);
+  if (previa !== undefined) return previa;
+  const linea = await lineaDelChat(chatId, auth);
+  if (linea) {
+    if (lineaPorChat.size > 5000) lineaPorChat.clear();
+    lineaPorChat.set(chatId, linea);
+  }
+  return linea;
+}
+
+/**
+ * Fuera de las líneas permitidas, el bot igual atiende los chats de ANUNCIOS_CON_BOT y los del modo
+ * internacional (ver la compuerta de routes/botEvents.ts), así que también se vigilan. Sin esto, con el
+ * bot apagado en la línea (OPENLINES_LINEAS_PERMITIDAS=ninguna) no salía ningún aviso de cliente
+ * esperando, ni de los chats que el bot sí atendió y derivó (10-12-2026). Solo lee marcas guardadas.
+ */
+async function loAtiendeElBot(dialogId: string, traspaso: Traspaso | null): Promise<boolean> {
+  if (modoInternacionalConfigurado() && (await entradaInternacional(dialogId))) return true;
+  return atendidoPorAnuncio(dialogId, traspaso?.sesion ?? null);
+}
 
 type Participante = { id?: number | string; name?: string; bot?: boolean; extranet?: boolean; connector?: boolean };
 type Mensaje = { id?: number | string; author_id?: number | string; date?: string; text?: string };
@@ -177,8 +207,9 @@ export async function retomarChat(
   if (!auth || !botId) return { dialogId, retomado: false, motivo: 'sin_auth_o_bot' };
   const chatId = dialogId.replace(/^chat/, '');
 
-  if (config.openlinesLineasPermitidas.length) {
-    const linea = await lineaDelChat(chatId, auth);
+  const traspaso = await leerTraspaso(dialogId);
+  if (config.openlinesLineasPermitidas.length && !(await loAtiendeElBot(dialogId, traspaso))) {
+    const linea = await lineaRecordada(chatId, auth);
     if (!linea || !config.openlinesLineasPermitidas.includes(linea)) return { dialogId, retomado: false, motivo: 'linea_no_permitida' };
   }
 
@@ -188,7 +219,6 @@ export async function retomarChat(
     return { dialogId, retomado: false, motivo: 'asesor_sin_bot' };
   }
 
-  const traspaso = await leerTraspaso(dialogId);
   const [participantes, crudo] = await Promise.all([
     participantesDe(dialogId, auth),
     callBitrix<any>('im.dialog.messages.get', { DIALOG_ID: dialogId, LIMIT: 30 }, auth),
@@ -318,16 +348,22 @@ export async function barrerChatsTomados(): Promise<void> {
   if (!getRedisClient() || !barridoActivo()) return;
   if (!colaBarrido.length) colaBarrido = await chatsTraspasados();
   let revisados = 0;
-  while (colaBarrido.length && revisados < MAX_POR_BARRIDO) {
+  let descartados = 0;
+  while (colaBarrido.length && revisados < MAX_POR_BARRIDO && descartados < MAX_DESCARTES_POR_BARRIDO) {
     const dialogId = colaBarrido.shift()!;
     const t = await leerTraspaso(dialogId);
     // Sin el plazo cumplido desde el traspaso no hay nada que mirar todavía: ahorra llamadas.
     if (!t || Date.now() - t.at < plazoMinimoMs()) continue;
-    revisados++;
     try {
       const res = await retomarChat(dialogId);
+      if (res.motivo === 'linea_no_permitida') {
+        descartados++;
+        continue;
+      }
+      revisados++;
       if (res.retomado) log.info('barrido de chats tomados', res);
     } catch (e) {
+      revisados++;
       log.warn('barrido de chats tomados: falló un chat', { dialogId, err: String(e) });
     }
   }

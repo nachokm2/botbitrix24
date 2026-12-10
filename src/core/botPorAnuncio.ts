@@ -73,3 +73,14 @@ export async function atiendePorAnuncio(p: { dialogId: string; sesion: string | 
   await setJson(clave, { si }, 3 * 86_400).catch(() => undefined);
   return si;
 }
+
+/**
+ * Lo que ya se decidió para esta sesión, sin consultar nada más. El barrido de chats tomados
+ * (ai/retomarChat.ts) lo usa para saber si el chat es de los que atiende el bot aunque su línea esté
+ * apagada. Sin ANUNCIOS_CON_BOT, nunca.
+ */
+export async function atendidoPorAnuncio(dialogId: string, sesion: string | null): Promise<boolean> {
+  if (!config.anunciosConBot.length) return false;
+  const previa = await getJson<{ si: boolean }>(DECISION_KEY(dialogId, sesion)).catch(() => null);
+  return previa?.si === true;
+}

@@ -1,4 +1,4 @@
-import { test, mock } from 'node:test';
+import { describe, test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 // Cuándo el bot retoma un chat que tomó una persona (ai/retomarChat.ts). Caso real del 31-10-2026: una
@@ -172,4 +172,67 @@ test('con una persona del equipo dentro, no intenta traspasarle la sesión al bo
   assert.equal(r.motivo, 'persona_a_cargo');
   assert.ok(!llamadas.includes('imopenlines.operator.transfer'));
   assert.ok(!llamadas.includes('imopenlines.session.intercept'));
+});
+
+// Con el bot apagado en la línea (OPENLINES_LINEAS_PERMITIDAS=ninguna, desde el 01-12-2026), el barrido
+// descartaba TODOS los chats, también los de anuncios y los de India que el bot sí atiende: el aviso de
+// cliente esperando no salía nunca (10-12-2026).
+describe('compuerta de líneas del barrido', async () => {
+  const { config } = await import('../src/config');
+  const { setJson } = await import('../src/store/kv');
+  const { marcarTraspaso } = await import('../src/session');
+  const lineasAntes = config.openlinesLineasPermitidas;
+  const anunciosAntes = config.anunciosConBot;
+  const prefijosAntes = config.internacionalPrefijos;
+
+  const preparar = async (chat: number) => {
+    llamadas.length = 0;
+    config.openlinesLineasPermitidas = ['ninguna'];
+    config.anunciosConBot = ['120256720438340285'];
+    config.internacionalPrefijos = [];
+    respuestas['im.dialog.get'] = { entity_id: 'whatsapp|31|56900000000|1' };
+    respuestas['im.dialog.users.list'] = participantes;
+    respuestas['im.dialog.messages.get'] = { messages: [msj(1, 820437, 5, '¿Me confirmas el valor?')] };
+    await marcarTraspaso(`chat${chat}`, '7001', 'escalado');
+  };
+  const restaurar = () => {
+    config.openlinesLineasPermitidas = lineasAntes;
+    config.anunciosConBot = anunciosAntes;
+    config.internacionalPrefijos = prefijosAntes;
+  };
+
+  test('un chat de la línea apagada que no vino de un anuncio ni es de India se descarta sin leerlo', async () => {
+    await preparar(990001);
+    const r = await retomarChat('chat990001');
+    restaurar();
+    assert.equal(r.motivo, 'linea_no_permitida');
+    assert.ok(!llamadas.includes('im.dialog.users.list'));
+  });
+
+  test('un chat que el bot atendió por anuncio se vigila aunque la línea esté apagada', async () => {
+    await preparar(990002);
+    await setJson('bot:por-anuncio:chat990002:7001', { si: true }, 3600);
+    const r = await retomarChat('chat990002');
+    restaurar();
+    assert.equal(r.motivo, 'persona_a_cargo');
+  });
+
+  test('el anuncio cuenta por sesión: el de otra sesión no alcanza', async () => {
+    await preparar(990003);
+    await setJson('bot:por-anuncio:chat990003:6999', { si: true }, 3600);
+    const r = await retomarChat('chat990003');
+    restaurar();
+    assert.equal(r.motivo, 'linea_no_permitida');
+  });
+
+  test('un chat de India se vigila con el modo internacional encendido, y no con el modo apagado', async () => {
+    await preparar(990004);
+    await setJson('internacional:chat990004', { motivo: 'telefono', at: Date.now() }, 3600);
+    const apagado = await retomarChat('chat990004');
+    config.internacionalPrefijos = ['+91'];
+    const encendido = await retomarChat('chat990004');
+    restaurar();
+    assert.equal(apagado.motivo, 'linea_no_permitida');
+    assert.equal(encendido.motivo, 'persona_a_cargo');
+  });
 });
