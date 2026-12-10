@@ -608,3 +608,51 @@ test('mensajes ilegibles seguidos: contesta dos y después calla, hasta que lleg
   assert.equal(turnos, 3, 'uno legible se contesta');
   _limpiarCacheOperadores();
 });
+
+// Con el bot apagado en la línea (solo atiende los anuncios de ANUNCIOS_CON_BOT), los chats de India
+// los atiende igual: no hay asesores que los tomen (usuario, 10-12-2026).
+test('con el bot apagado en la línea, un número de India entra al modo internacional y el bot lo atiende', async () => {
+  const { config } = await import('../src/config');
+  const { fichaInternacional } = await import('../src/core/internacional');
+  const { _limpiarCacheListaBlanca } = await import('../src/core/listaBlanca');
+  const { _limpiarCacheOperadores } = await import('../src/crm/operadorEnChat');
+  const antes = { lineas: config.openlinesLineasPermitidas, prefijos: config.internacionalPrefijos };
+  Object.assign(config, { openlinesLineasPermitidas: ['ninguna'], internacionalPrefijos: ['+91'] });
+  const { _fijarPublicadaParaPruebas } = await import("../src/core/ajustes");
+  const { validarConocimiento } = await import("../src/core/ajustesConocimiento");
+  const v = validarConocimiento({
+    temas: {
+      programa_internacional: {
+        activo: true,
+        fuente: "Documento del programa (prueba)",
+        responsable: "prueba",
+        vigenteHasta: "",
+        entradas: [{ apartado: "Programme", contenido: "Demo Certificate: 12 weeks, taught in English." }],
+      },
+    },
+  });
+  assert.ok(v.ok);
+  _fijarPublicadaParaPruebas("conocimiento", (v as any).valor);
+  assert.ok(fichaInternacional(), "la ficha internacional de prueba quedó publicada");
+  _limpiarCacheListaBlanca();
+  _limpiarCacheOperadores();
+  participantes = [
+    { id: 800185, bot: true, name: 'Carver University' },
+    { id: 767389, extranet: true, name: 'cliente' },
+  ];
+  dialogEntityId = 'ank_chats_app24_ca_whats_app|31|919567123129|840919';
+  turnos = 0;
+  auditorias.length = 0;
+  const e: any = eventoDe(7401, '1990401', '767389', 'chat-india');
+  e.body.data.PARAMS.MESSAGE = 'Hello! Can I get more info on this?';
+  botMessageHandler(e, res);
+  await esperar(() => turnos > 0 || auditorias.some((a) => a.detail?.motivo === 'linea_no_permitida'));
+  assert.equal(turnos, 1, 'el bot contestó');
+  assert.ok(!auditorias.some((a) => a.detail?.motivo === 'linea_no_permitida'), 'no quedó en silencio por la línea');
+
+  Object.assign(config, { openlinesLineasPermitidas: antes.lineas, internacionalPrefijos: antes.prefijos });
+  _fijarPublicadaParaPruebas("conocimiento", null);
+  dialogEntityId = '';
+  _limpiarCacheListaBlanca();
+  _limpiarCacheOperadores();
+});

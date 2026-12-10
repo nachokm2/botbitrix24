@@ -199,8 +199,15 @@ async function handle(req: Request) {
   if (config.openlinesLineasPermitidas.length) {
     const linea = await lineaDelChat(chatId, auth);
     const enLaLista = !!linea && config.openlinesLineasPermitidas.includes(linea);
-    // Fuera de la lista, el bot igual atiende los chats de los anuncios de ANUNCIOS_CON_BOT (07-12-2026).
-    if (!enLaLista && !(await atiendePorAnuncio({ dialogId, sesion, chatId, auth }))) {
+    // Fuera de la lista, el bot igual atiende los chats de los anuncios de ANUNCIOS_CON_BOT (07-12-2026)
+    // y los del modo internacional (India), que no tienen asesores que los tomen (usuario, 10-12-2026).
+    // El internacional va primero: se resuelve con el teléfono, y la espera del aviso del anuncio (hasta
+    // ANUNCIOS_CON_BOT_ESPERA_S) le sumaría 20 segundos a la primera respuesta.
+    const atiendeIgual =
+      enLaLista ||
+      !!(await fichaSiEsInternacional({ dialogId, telefono: () => telefonoDelChat(chatId, auth), textos: [message ?? ''] })) ||
+      (await atiendePorAnuncio({ dialogId, sesion, chatId, auth }));
+    if (!atiendeIgual) {
       // Callar no basta. Si Bitrix tiene el bot asignado a esa línea con "No transferir", nadie más
       // recibe el chat y el cliente le escribe al vacío: el 31-10-2026 alguien mandó cuatro "Hola"
       // sin respuesta (chat 1517289). Se entrega una vez por sesión: al asesor de la negociación y, si
