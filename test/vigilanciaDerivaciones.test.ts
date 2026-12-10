@@ -12,16 +12,21 @@ const calls: Call[] = [];
 // Estado de la negociación que ve el barrido; cada prueba lo ajusta.
 let deal: Record<string, any> = {};
 let fallarCrm = false;
+// Mensajes del chat (im.dialog.messages.get) y fichas de usuario (user.get) que ve el barrido.
+let mensajesChat: Array<Record<string, any>> = [];
+const fichas = new Map<number, Record<string, any>>();
 
 mock.module('../src/bitrix/client.ts', {
   namedExports: {
     callBitrix: async (method: string, params: any) => {
       calls.push({ method, params });
+      if (method === 'im.dialog.messages.get') return { messages: mensajesChat };
       return {};
     },
     callCrm: async (method: string, params: any) => {
       calls.push({ method, params });
       if (fallarCrm) throw new Error('expired token');
+      if (method === 'user.get') return [fichas.get(Number(params.ID)) ?? {}];
       return method === 'crm.deal.get' ? deal : {};
     },
     callBitrixEnvelope: async () => ({ result: {} }),
@@ -119,6 +124,9 @@ function reset() {
   claves.clear();
   huboOperador = false;
   fallarCrm = false;
+  mensajesChat = [];
+  fichas.clear();
+  config.equipoUsuarios = [];
   deal = { ASSIGNED_BY_ID: 1313, MOVED_BY_ID: 0, MOVED_TIME: null };
   config.derivacionAlertaHoras = 4;
   config.derivacionAlertaSupervisorHoras = 24;
@@ -299,4 +307,69 @@ test('si el plazo urgente fuera mayor que el normal, manda el normal', async () 
   await vigilarDerivacion(603, 'chat-u3');
   const horas = (zsets.get(VIGILANCIA_KEY)!.get('603')! - Date.now()) / 3600_000;
   assert.ok(horas <= 4.05, `venció en ${horas} h`);
+});
+
+// El caso real (10-12-2026): tras derivar, el bot ya no mira quién está en el chat y Bitrix no le
+// entrega los mensajes del asesor, así que la marca operator_msg no aparece. Sin leer el chat, al
+// asesor que ya había contestado le llegaba «aún no registra actividad».
+const ASESORA = 7701;
+function conAsesora() {
+  config.equipoUsuarios = [...config.equipoUsuarios.filter((x) => x !== ASESORA), ASESORA];
+  fichas.set(ASESORA, { ID: ASESORA, NAME: 'Asesora', LAST_NAME: 'De Prueba', ACTIVE: true });
+}
+
+test('si la asesora contestó en el chat después de derivar, no le avisa aunque no haya movido la etapa', async () => {
+  reset();
+  conAsesora();
+  await vigilarDerivacion(530, 'chat9001');
+  vencer(530);
+  mensajesChat = [{ id: 2, author_id: ASESORA, date: new Date(Date.now() - 3600_000).toISOString(), text: 'Hola' }];
+  await barrerVigilanciaDerivaciones();
+  assert.equal(avisos().length, 0);
+  assert.ok(!zsets.get(VIGILANCIA_KEY)!.has('530'), 'un caso atendido sale de la cola');
+});
+
+test('un mensaje de la asesora ANTERIOR a la derivación no cuenta: avisa igual', async () => {
+  reset();
+  conAsesora();
+  await vigilarDerivacion(531, 'chat9002');
+  vencer(531);
+  mensajesChat = [{ id: 1, author_id: ASESORA, date: new Date(Date.now() - 10 * 3600_000).toISOString(), text: 'Hola' }];
+  await barrerVigilanciaDerivaciones();
+  assert.equal(avisos().length, 1);
+});
+
+test('los mensajes del cliente o del bot después de derivar no cuentan como atención', async () => {
+  reset();
+  conAsesora();
+  fichas.set(5550, { ID: 5550, NAME: 'Cliente', ACTIVE: true });
+  await vigilarDerivacion(532, 'chat9003');
+  vencer(532);
+  const hace = new Date(Date.now() - 3600_000).toISOString();
+  mensajesChat = [
+    { id: 3, author_id: 5550, date: hace, text: '¿Hola?' },
+    { id: 4, author_id: 1, date: hace, text: 'mensaje del bot' },
+    { id: 5, author_id: 0, date: hace, text: 'Consulta asignada a…' },
+  ];
+  await barrerVigilanciaDerivaciones();
+  assert.equal(avisos().length, 1);
+});
+
+test('sin equipo configurado (Postgrados), el mensaje del cliente no cuenta como atención', async () => {
+  reset();
+  await vigilarDerivacion(534, 'chat9005');
+  vencer(534);
+  // user.get no devuelve a los clientes de Open Lines: sin ficha.
+  mensajesChat = [{ id: 6, author_id: 5560, date: new Date(Date.now() - 3600_000).toISOString(), text: '¿Hola?' }];
+  await barrerVigilanciaDerivaciones();
+  assert.equal(avisos().length, 1);
+});
+
+test('si el chat no se puede leer, decide la etapa como antes', async () => {
+  reset();
+  await vigilarDerivacion(533, 'chat9004');
+  vencer(533);
+  mensajesChat = undefined as any;
+  await barrerVigilanciaDerivaciones();
+  assert.equal(avisos().length, 1);
 });

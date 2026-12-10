@@ -6,6 +6,8 @@ import { dbHuboOperadorDespuesDe } from '../store/db';
 import { audit } from '../obs/audit';
 import { esUrgente } from './urgencia';
 import { esAsesorSinBot } from './asesorSinBot';
+import { esEmpleadoBitrix, getUsuarios } from './directory';
+import { esAsesorValido } from './equipo';
 import { log } from '../log';
 
 /**
@@ -56,11 +58,54 @@ export async function vigilarDerivacion(dealId: number, dialogId: string): Promi
   }
 }
 
-/** ¿Alguien de carne y hueso tocó el caso después de derivarlo? Dos señales, por separado porque
- *  ninguna sola alcanza: un asesor puede responder en el chat SIN mover la etapa, o mover la etapa
- *  sin escribir. Devuelve 'desconocido' si Bitrix no contesta, para reintentar en vez de decidir mal. */
-async function fueAtendido(dealId: number, datos: DatosVigilancia, auth: Auth): Promise<'si' | 'no' | 'desconocido'> {
+/**
+ * ¿Un asesor del equipo le escribió a la persona en el chat después de derivar?
+ *
+ * La marca 'operator_msg' no alcanza para saberlo: Bitrix no le entrega al bot los mensajes de los
+ * operadores, y después de derivar el bot ya no revisa quién está en el chat (la sesión quedó
+ * traspasada), así que esa marca casi nunca aparece. Sin leer el chat, a un asesor que contestó sin
+ * mover la etapa le llegaba igual «aún no registra actividad». Si el chat no se puede leer, devuelve
+ * false y decide la etapa, como antes.
+ */
+async function asesorEscribioDespuesDe(dialogId: string, desde: number, botId: number, auth: Auth): Promise<boolean> {
+  if (!/^chat\d+$/.test(dialogId)) return false;
+  let crudo: any;
+  try {
+    crudo = await callBitrix<any>('im.dialog.messages.get', { DIALOG_ID: dialogId, LIMIT: 50 }, auth).catch(() =>
+      callCrm<any>('im.dialog.messages.get', { DIALOG_ID: dialogId, LIMIT: 50 }, auth),
+    );
+  } catch (e) {
+    log.warn('vigilanciaDerivaciones: no se pudo leer el chat', { err: String(e), dialogId });
+    return false;
+  }
+  const lista: any[] = Array.isArray(crudo) ? crudo : (crudo?.messages ?? crudo?.MESSAGES ?? []);
+  const excluir = new Set<number>([botId, ...config.usuariosBot]);
+  const autores = [
+    ...new Set(
+      lista
+        .filter((m) => {
+          const cuando = Date.parse(String(m?.date ?? m?.DATE ?? ''));
+          return Number.isFinite(cuando) && cuando > desde;
+        })
+        .map((m) => Number(m?.author_id ?? m?.AUTHOR_ID ?? 0))
+        .filter((a) => a > 0 && !excluir.has(a)),
+    ),
+  ];
+  // Primero se descarta a la persona: user.get no devuelve a los clientes de Open Lines, y sin esto,
+  // en una marca sin equipo configurado (Postgrados) cualquier autor contaba como asesor.
+  const empleados: number[] = [];
+  for (const a of autores) if (await esEmpleadoBitrix(a, auth)) empleados.push(a);
+  if (!empleados.length) return false;
+  return (await getUsuarios(empleados, auth)).some((u) => esAsesorValido(u));
+}
+
+/** ¿Alguien de carne y hueso tocó el caso después de derivarlo? Se mira el chat y la etapa, por
+ *  separado porque ninguna señal sola alcanza: un asesor puede responder en el chat SIN mover la
+ *  etapa, o mover la etapa sin escribir. Devuelve 'desconocido' si Bitrix no contesta la negociación,
+ *  para reintentar en vez de decidir mal. */
+async function fueAtendido(dealId: number, datos: DatosVigilancia, botId: number, auth: Auth): Promise<'si' | 'no' | 'desconocido'> {
   if (await dbHuboOperadorDespuesDe(datos.dialogId, new Date(datos.derivadoEn))) return 'si';
+  if (await asesorEscribioDespuesDe(datos.dialogId, datos.derivadoEn, botId, auth)) return 'si';
   try {
     const d: any = await callCrm('crm.deal.get', { id: dealId, select: ['MOVED_BY_ID', 'MOVED_TIME'] }, auth);
     const quien = Number(d?.MOVED_BY_ID ?? 0);
@@ -119,7 +164,7 @@ export async function barrerVigilanciaDerivaciones(): Promise<void> {
       if (!crudo) continue;
       const datos = JSON.parse(crudo) as DatosVigilancia;
 
-      const atendido = await fueAtendido(dealId, datos, st.auth);
+      const atendido = await fueAtendido(dealId, datos, Number(st.botId ?? 0), st.auth);
       if (atendido === 'si') continue; // alguien lo tomó: deja de vigilarse
       if (atendido === 'desconocido') {
         // Bitrix no contestó (token vencido, caída). Ante la duda no se avisa, pero tampoco se tira

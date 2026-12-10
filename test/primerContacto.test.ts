@@ -70,6 +70,7 @@ mock.module('../src/crm/directory.ts', {
   namedExports: {
     getUsuarios: async (ids: number[]) => ids.map((id) => ({ id, nombre: `Asesor ${id}` })),
     getIdentidadAsesor: async () => null, // lo importa ai/seguimiento.ts
+    esEmpleadoBitrix: async () => false, // lo importa crm/vigilanciaDerivaciones.ts
   },
 });
 
