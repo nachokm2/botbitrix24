@@ -170,3 +170,45 @@ test('detectarTuteo: encuentra tú y vos, y deja pasar el usted y las palabras q
   assert.deepEqual(detectarTuteo('¡Hola, Ti Chou! Le cuento lo más relevante.'), [], '"Ti" puede ser un nombre');
   assert.deepEqual(detectarTuteo('Este programa es ideal para ti.'), ['para ti']);
 });
+
+// Sin una ficha que enviar, el bot escribió «aquí va tu ficha de postulación:» y nada después, y siguió
+// con «¿Tienes alguna duda mientras la completas?» (chat 1447933, 09-12-2026). Texto real de ese turno.
+test('ficha de postulación anunciada sin enlace: queda una promesa clara y se quita lo de completarla', async () => {
+  const { FICHA_SIN_ENLACE } = await import('../src/core/guardRespuesta');
+  const { promesaDeSeguimiento } = await import('../src/core/promesas');
+  const real =
+    'Buenos días 😊\n\nJusto estaba revisando lo que quedó pendiente.\n\nY para arrancar con tu proceso, aquí va tu ficha de postulación:\n\n¿Tienes alguna duda mientras la completas?';
+  const r = guardarRespuesta(real, ctx({ mensajeCliente: 'Buenos días . ok.' }));
+  assert.ok(r.cambios.includes('ficha_sin_enlace'));
+  assert.doesNotMatch(r.texto, /aquí va tu ficha de postulación:/);
+  assert.doesNotMatch(r.texto, /mientras la completas/);
+  assert.ok(r.texto.includes(FICHA_SIN_ENLACE), r.texto);
+  assert.match(r.texto, /Justo estaba revisando/, 'lo demás se conserva');
+  assert.ok(promesaDeSeguimiento(r.texto), 'la promesa le llega como pendiente al responsable');
+});
+
+test('la frase del prompt con un enlace inventado: se borra el enlace y queda la promesa, sin «cuando la completes»', () => {
+  const texto =
+    '¡Perfecto! Para continuar con tu proceso de admisión y evaluación, completa la ficha de postulación: https://carver.university/lp/forms/inventada/. Cuando la completes, avísame por aquí.';
+  const r = guardarRespuesta(texto, ctx({ mensajeCliente: 'quiero matricularme' }));
+  assert.ok(r.cambios.includes('url_no_verificada'));
+  assert.ok(r.cambios.includes('ficha_sin_enlace'));
+  assert.doesNotMatch(r.texto, /inventada|Cuando la completes/);
+  assert.match(r.texto, /te haré llegar la ficha por aquí/);
+});
+
+test('con la ficha verificada, el mensaje no se toca', () => {
+  const ficha = 'https://carver.university/lp/forms/form-carver-asesora/';
+  const texto = `¡Perfecto! Para continuar con tu proceso de admisión y evaluación, completa la ficha de postulación: ${ficha}. Cuando la completes, avísame por aquí.`;
+  const r = guardarRespuesta(texto, ctx({ mensajeCliente: 'quiero matricularme', urlsPermitidas: ['https://carver.university/', ficha] }));
+  assert.ok(!r.cambios.includes('ficha_sin_enlace'));
+  assert.match(r.texto, /form-carver-asesora/);
+  assert.match(r.texto, /Cuando la completes/);
+});
+
+test('una frase sobre la ficha que presenta una lista, no un enlace, no se toca', () => {
+  const texto = 'Para la ficha de postulación vas a necesitar:\n- Cédula de identidad\n- Título profesional';
+  const r = guardarRespuesta(texto, ctx({ mensajeCliente: 'qué necesito para postular' }));
+  assert.ok(!r.cambios.includes('ficha_sin_enlace'));
+  assert.match(r.texto, /vas a necesitar:/);
+});

@@ -107,6 +107,11 @@ function frases(texto: string): string[] {
 
 const limpiarUrl = (u: string) => u.replace(/[.,;:]+$/, '');
 
+/** Lo que queda en lugar de «aquí va tu ficha de postulación:» sin enlace (ver el paso 3b). */
+export const FICHA_SIN_ENLACE = 'Para avanzar con tu postulación, te haré llegar la ficha por aquí.';
+/** «¿alguna duda mientras la completas?», «Cuando la completes, avísame»: sin ficha no hay qué completar. */
+const COMPLETAR_LA_FICHA = /\b(mientras|cuando|una vez que|apenas|en cuanto)\b[^.!?\n]{0,20}\bla\s+complet|\bcomplet(a|es|ar|arla)\s+la\s+ficha/i;
+
 export type ContextoGuard = {
   /** Mensaje del cliente en este turno. */
   mensajeCliente: string;
@@ -268,6 +273,33 @@ export function guardarRespuesta(textoOriginal: string, ctx: ContextoGuard): Res
     if (candidato.trim()) {
       cambios.push('url_no_verificada');
       texto = candidato;
+    }
+  }
+
+  // 3b) La ficha de postulación anunciada sin enlace. Sin una ficha que enviar (el asesor no tiene la
+  // suya y todavía no hay una general), el bot igual escribía «aquí va tu ficha de postulación:» y
+  // nada después —el enlace lo inventaba y el paso anterior lo borraba, o no lo ponía— y seguía con
+  // «¿alguna duda mientras la completas?» (chat 1447933, 09-12-2026). La frase colgada pasa a una
+  // promesa clara, que además le llega como pendiente al responsable (ver core/promesas.ts), y se
+  // quita lo que hablaba de completarla.
+  {
+    const partes = frases(texto);
+    const colgada = (i: number) => {
+      const f = partes[i];
+      if (!/\b(ficha|formulario)\b/i.test(f) || !/:\s*[.,;]?\s*$/.test(f)) return false;
+      // Solo si presentaba un enlace: «Para la ficha necesitas:» y una lista no es un enlace perdido.
+      if (!/(aqu[ií]|ac[aá]|te (dejo|comparto|env[ií]o|paso)|\bcomplet[ae]\b|\bllen[ae]\b|\bingres[ae]\b|enlace|link)/i.test(f)) return false;
+      const sig = partes.slice(i + 1).find((p) => p.trim() !== '');
+      return !sig || !/^\s*(\[URL[=\]])?https?:\/\//i.test(sig);
+    };
+    const i = partes.findIndex((_, j) => colgada(j));
+    if (i >= 0) {
+      const salto = partes[i].startsWith('\n') ? '\n' : '';
+      const nuevas = partes
+        .map((f, j) => (j === i ? `${salto}${FICHA_SIN_ENLACE}` : f))
+        .filter((f, j) => j <= i || !COMPLETAR_LA_FICHA.test(f));
+      cambios.push('ficha_sin_enlace');
+      texto = nuevas.join(' ');
     }
   }
 
