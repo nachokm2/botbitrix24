@@ -253,7 +253,7 @@ test('el cierre no entrega el Gmail de la ficha ni un WhatsApp que la coordinaci
   for (let i = 0; i < 5; i++) await correrPaso('c-gmail');
   const ultimo = envios('c-gmail').at(-1)!.params.MESSAGE as string;
   assert.doesNotMatch(ultimo, /gmail|WhatsApp|mi correo/);
-  assert.match(ultimo, /Te dejo nuestro correo admission@carver\.university y el teléfono \+1 \(321\) 300-1034/);
+  assert.match(ultimo, /Te dejo nuestro correo admission@carver\.university y el teléfono \+1 \(786\) 305-5188/);
   assert.match(sistemas.at(-1)!, /NO escribas teléfonos ni correos/, 'el contacto tampoco lo escribe el modelo');
 });
 

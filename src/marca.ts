@@ -251,7 +251,7 @@ const CARVER: Marca = {
     'licenciaturas y maestrías, todas 100% en línea con clases en vivo en español.',
   presentacionSinAsesor: env('CARVER_PRESENTACION_SIN_ASESOR', `el área de orientación académica de ${CARVER_INSTITUCION}`),
   // No se llama WhatsApp: ese número figura como teléfono de admisión, y no consta que tenga WhatsApp.
-  contactoCierreSinAsesor: 'Te dejo nuestro correo admission@carver.university y el teléfono +1 (321) 300-1034, por si te acomoda más contactarnos por ahí.',
+  contactoCierreSinAsesor: 'Te dejo nuestro correo admission@carver.university y el teléfono +1 (786) 305-5188, por si te acomoda más contactarnos por ahí.',
   tiposComercializables: ['licenciatura', 'maestria'],
   guardRespuesta: true,
   // 500 desde el 03-11-2026: la mediana era 324 caracteres pero el 42% pasaba de 400, y la mitad de

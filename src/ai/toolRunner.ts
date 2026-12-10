@@ -77,7 +77,7 @@ const CEDULA_KEY = (dialogId: string) => `cedula:${dialogId}`;
 const ACADEMICO_KEY = (dialogId: string) => `academico:${dialogId}`;
 // Canal oficial de Carver para consultas administrativas, tomado del conocimiento institucional ya
 // validado en el prompt (core/promptObjeciones.ts).
-const CONTACTO_GENERAL = 'admission@carver.university / +1 (321) 300-1034';
+const CONTACTO_GENERAL = 'admission@carver.university / +1 (786) 305-5188';
 
 // Carver manda el brochure por iniciativa propia (OFERTA_ENLACES en ai/prompt.ts), así que el modelo
 // lo pediría cada vez que la conversación vuelve al programa. Va una vez por programa y conversación,
