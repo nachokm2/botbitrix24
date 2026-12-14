@@ -406,9 +406,12 @@ const mensajeValido = (m: any) =>
   m && (m.role === 'user' || m.role === 'assistant') && (typeof m.content === 'string' || Array.isArray(m.content));
 
 /**
- * POST /panel/api/simulador { historial, mensaje, conBorradores } — un turno del chat de prueba (ver
- * ai/simulador.ts). Con `conBorradores`, el bot usa los borradores guardados de cada sección en lugar de
- * lo publicado, solo para esta respuesta: así se prueba un cambio antes de que llegue a un cliente.
+ * POST /panel/api/simulador { historial, mensaje, conBorradores, internacional } — un turno del chat de
+ * prueba (ver ai/simulador.ts). Con `conBorradores`, el bot usa los borradores guardados de cada sección
+ * en lugar de lo publicado, solo para esta respuesta: así se prueba un cambio antes de que llegue a un
+ * cliente. Con `internacional`, responde como a quien escribe desde un número de los países del programa
+ * internacional (en la real entra por el +91): la prueba no tiene número, y sin esto la ficha «Programa
+ * internacional» no se podía probar. Sin una ficha activa, responde el bot de siempre.
  */
 export async function panelSimular(req: Request, res: Response) {
   const editor = res.locals.editor as Editor;
@@ -444,9 +447,15 @@ export async function panelSimular(req: Request, res: Response) {
     // Se carga recién acá: el simulador arrastra el motor del bot completo (herramientas, CRM), que el
     // resto del panel no necesita.
     const { simularTurno } = await import('../ai/simulador');
-    const r = await conAjustesDePrueba(valores, () => simularTurno(historial, mensaje));
-    log.info('panel: turno de prueba', { editorId: editor.id, borradores: borradoresUsados.length, herramientas: r.herramientas.length });
-    return res.json({ ok: true, respuesta: r.texto, historial: r.historial, herramientas: r.herramientas, borradoresUsados });
+    const internacional = req.body?.internacional === true;
+    const r = await conAjustesDePrueba(valores, () => simularTurno(historial, mensaje, { internacional }));
+    log.info('panel: turno de prueba', {
+      editorId: editor.id,
+      borradores: borradoresUsados.length,
+      herramientas: r.herramientas.length,
+      internacional: r.internacional,
+    });
+    return res.json({ ok: true, respuesta: r.texto, historial: r.historial, herramientas: r.herramientas, borradoresUsados, internacional: r.internacional });
   } catch (e) {
     log.warn('panel: el turno de prueba falló', { err: String(e).slice(0, 200) });
     return res.status(502).json({ ok: false, error: 'El bot no pudo responder en la prueba. Intenta de nuevo en un momento.' });

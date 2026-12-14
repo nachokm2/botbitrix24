@@ -172,3 +172,41 @@ test('ruta: hay un tope de mensajes de prueba por persona', async () => {
   await panelSimular(pedido({ historial: [], mensaje: 'Hola' }), tope);
   assert.equal(tope.statusCode, 429);
 });
+
+test('ruta: «Probar como India» responde con la ficha del programa internacional (14-12-2026)', async () => {
+  const { _fijarPublicadaParaPruebas } = await import('../src/core/ajustes');
+  const { validarConocimiento } = await import('../src/core/ajustesConocimiento');
+  const ficha = {
+    activo: true,
+    fuente: 'Documento del programa (prueba)',
+    responsable: 'prueba',
+    vigenteHasta: '',
+    entradas: [
+      { apartado: 'Programme', contenido: 'Demo@Pro Certificate: 12 weeks, taught in English.' },
+      { apartado: 'Refunds', contenido: 'You can cancel until the day before classes start.' },
+    ],
+  };
+  const v = validarConocimiento({ temas: { programa_internacional: ficha } });
+  assert.ok(v.ok);
+  _fijarPublicadaParaPruebas('conocimiento', v.valor);
+  try {
+    const conFicha = (desde: number) => llamadasModelo.slice(desde).some((c) => /PROGRAMME FACTS[\s\S]*Refunds: You can cancel/.test(JSON.stringify(c.system)));
+    let desde = llamadasModelo.length;
+    const india = respuesta();
+    await panelSimular(pedido({ historial: [], mensaje: 'Hi, can I get a refund?', internacional: true }), india);
+    assert.equal(india.statusCode, 200);
+    assert.equal(india.cuerpo.internacional, true);
+    assert.ok(conFicha(desde), 'el bot de la prueba recibe la ficha de India');
+
+    desde = llamadasModelo.length;
+    const latam = respuesta();
+    await panelSimular(pedido({ historial: [], mensaje: 'Hola, ¿puedo pedir devolución?' }), latam);
+    assert.equal(latam.cuerpo.internacional, false, 'sin la casilla, el bot de siempre');
+    assert.ok(!conFicha(desde));
+  } finally {
+    _fijarPublicadaParaPruebas('conocimiento', null);
+  }
+  const sinFicha = respuesta();
+  await panelSimular(pedido({ historial: [], mensaje: 'Hi', internacional: true }), sinFicha);
+  assert.equal(sinFicha.cuerpo.internacional, false, 'sin ficha activa no hay modo India');
+});

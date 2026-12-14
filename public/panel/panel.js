@@ -1429,7 +1429,10 @@
     const lista = $('sim-mensajes');
 
     function bienvenida() {
-      lista.replaceChildren(el('li', { class: 'vacio', text: 'Escribe el primer mensaje, por ejemplo: «Hola, quiero información de la Maestría en Psicología».' }));
+      const ejemplo = $('sim-india').checked
+        ? '«Hi, I saw your ad. Can I get more info on this?»'
+        : '«Hola, quiero información de la Maestría en Psicología»';
+      lista.replaceChildren(el('li', { class: 'vacio', text: `Escribe el primer mensaje, por ejemplo: ${ejemplo}.` }));
     }
 
     function burbuja(clase, texto, extra) {
@@ -1451,7 +1454,13 @@
       burbuja('cliente', texto);
       const pensando = burbuja('bot pensando', 'escribiendo…');
       try {
-        const r = await pedir('POST', '/panel/api/simulador', { historial, mensaje: texto, conBorradores: $('sim-borradores').checked });
+        const comoIndia = $('sim-india').checked;
+        const r = await pedir('POST', '/panel/api/simulador', {
+          historial,
+          mensaje: texto,
+          conBorradores: $('sim-borradores').checked,
+          internacional: comoIndia,
+        });
         pensando.remove();
         if (!r.ok) {
           burbuja('aviso', r.error ?? 'El bot no pudo responder.');
@@ -1469,6 +1478,8 @@
           );
         }
         if (r.borradoresUsados?.length) detalles.push(el('p', { class: 'con-borradores', text: `Respondió con los borradores de: ${r.borradoresUsados.join(', ')}.` }));
+        if (r.internacional) detalles.push(el('p', { class: 'con-borradores', text: 'Respondió como a alguien de India, con la ficha «Programa internacional».' }));
+        else if (comoIndia) detalles.push(el('p', { class: 'con-borradores', text: 'No hay una ficha del programa internacional activa: respondió el bot de Latinoamérica.' }));
         burbuja('bot', r.respuesta, detalles.length ? el('div', { class: 'detalles' }, ...detalles) : null);
       } catch (err) {
         pensando.remove();
@@ -1486,6 +1497,12 @@
         e.preventDefault();
         $('sim-form').requestSubmit();
       }
+    });
+    // Sin confirm(): un cuadro del navegador deja trabado a quien prueba con un asistente (14-12-2026).
+    $('sim-india').addEventListener('change', () => {
+      historial = [];
+      bienvenida();
+      $('sim-texto').focus();
     });
     $('sim-reiniciar').addEventListener('click', () => {
       if (historial.length && !confirm('¿Empezar una conversación nueva? Se borra la conversación de prueba.')) return;
