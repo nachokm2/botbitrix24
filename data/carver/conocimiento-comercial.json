@@ -138,10 +138,10 @@
     "proceso_admision": {
       "titulo": "Proceso de admisión y matrícula",
       "estado": "validado",
-      "fuente": "Medios_de_Pago_Carver_University.docx (dirección Carver)",
+      "fuente": "Orden de matrícula de la dirección de Carver (13-11-2026)",
       "responsable": "Dirección Carver University",
       "vigenteHasta": "2027-07-05",
-      "actualizado": "2026-10-14",
+      "actualizado": "2026-12-14",
       "formato": "Un paso por entrada, en orden.",
       "camposObligatorios": [
         "paso",
@@ -150,31 +150,31 @@
       "entradas": [
         {
           "paso": 1,
-          "descripcion": "La persona realiza el pago por uno de los dos medios oficiales de Carver University."
+          "descripcion": "Completa la ficha de postulación que le envía su asesor y le avisa cuando la termina."
         },
         {
           "paso": 2,
-          "descripcion": "Envía el comprobante de pago para su validación."
+          "descripcion": "Elige cómo pagar (mensualidades, semestral o contado) y paga por uno de los dos medios oficiales de Carver University. En mensualidades se paga primero la matrícula; el semestral y el contado no tienen matrícula."
         },
         {
           "paso": 3,
-          "descripcion": "Carver valida el pago."
+          "descripcion": "Envía el comprobante de pago y el equipo lo valida en un máximo de 24 horas hábiles."
         },
         {
           "paso": 4,
-          "descripcion": "Se firma el contrato."
+          "descripcion": "Con el pago validado y sus antecedentes revisados, el equipo le envía el contrato por correo para firmarlo electrónicamente."
         },
         {
           "paso": 5,
-          "descripcion": "Se genera el correo institucional de Carver University."
+          "descripcion": "Después de la firma, se crea su correo institucional de Carver University y se le indica cómo acceder."
         },
         {
           "paso": 6,
-          "descripcion": "Se le invita al Welcome Program, la sesión de bienvenida donde se explica la universidad y el programa."
+          "descripcion": "El equipo académico le da la bienvenida y coordina su sesión del Welcome Program, donde se explica la universidad y el programa."
         },
         {
           "paso": 7,
-          "descripcion": "Se le asigna una consejera académica, que lo acompaña durante todo el programa."
+          "descripcion": "Se le asigna un consejero académico, una persona real que lo acompaña durante todo el programa, y recibe la información para prepararse para el inicio de clases."
         }
       ]
     },

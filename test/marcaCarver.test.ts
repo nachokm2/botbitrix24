@@ -750,8 +750,9 @@ test('el proceso de matrícula: pago, validación del asesor en 24 h hábiles, c
   assert.match(SYSTEM_PROMPT, /correo institucional[^\n]*Welcome Program[^\n]*consejero académico, una persona real/);
   assert.match(SYSTEM_PROMPT, /No prometas fechas ni des por confirmados el correo, la sesión ni el inicio de clases/);
   assert.match(SYSTEM_PROMPT, /NUNCA confirmes pagos, admisiones ni firmas por tu cuenta/);
-  // El panel trae los pasos empezando por el pago: la ficha va antes.
-  assert.match(SYSTEM_PROMPT, /el primero es completar la ficha de postulación, aunque "proceso_admision" empiece por el pago/);
+  // Si preguntan por los pasos, la ficha va primero (el panel ya los trae en ese orden desde el 14-12).
+  assert.match(SYSTEM_PROMPT, /el primero es completar la ficha de postulación./);
+  assert.doesNotMatch(SYSTEM_PROMPT, /empiece por el pago/);
 });
 
 test('testimonios: si no hay del programa, uno de un programa afín diciendo cuál es, o uno general', () => {
