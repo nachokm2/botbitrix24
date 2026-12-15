@@ -41,6 +41,9 @@ const SEGUNDA_PAGINA = [
 const ARCHIVOS = [...BASE, ...RELLENO, ...SEGUNDA_PAGINA];
 
 let contacto: any = { PHONE: [{ VALUE: '+56912345678', VALUE_TYPE: 'MOBILE' }] };
+let prospecto: any = { PHONE: [] };
+/** Lo que Bitrix dice del chat de Open Lines: conector|línea|quien escribe|usuario. Vacío = no se puede leer. */
+let entidadChat = '';
 let fallaDrive = false;
 mock.module('../src/bitrix/client.ts', {
   namedExports: {
@@ -52,9 +55,10 @@ mock.module('../src/bitrix/client.ts', {
         return a ? { ID: a.ID, NAME: a.NAME, DOWNLOAD_URL: `https://portal.test/descarga/${a.ID}` } : {};
       }
       if (method === 'crm.contact.get') return contacto;
+      if (method === 'crm.lead.get') return prospecto;
       return {};
     },
-    callBitrix: async () => ({}),
+    callBitrix: async (method: string) => (method === 'im.dialog.get' ? { entity_id: entidadChat } : {}),
     callBitrixEnvelope: async () => ({ result: {} }),
     // Bitrix pagina de a 50 y devuelve "next" mientras quede algo.
     callCrmEnvelope: async (method: string, params: any) => {
@@ -71,10 +75,16 @@ mock.module('../src/bitrix/client.ts', {
 
 const enviados: any[] = [];
 let fallaEnvio = false;
+/** Cuántos envíos fallan antes de que uno salga (un fallo pasajero de ChatApp). */
+let fallasPendientes = 0;
 mock.module('../src/whatsapp/chatapp.ts', {
   namedExports: {
     enviarArchivo: async (o: any) => {
       if (fallaEnvio) return { ok: false, error: 'ChatApp rechazó' };
+      if (fallasPendientes > 0) {
+        fallasPendientes--;
+        return { ok: false, error: 'ChatApp no respondió' };
+      }
       enviados.push(o);
       return { ok: true, messageId: 'wamid.TEST' };
     },
@@ -92,6 +102,9 @@ function reset() {
   enviados.length = 0;
   fallaDrive = false;
   fallaEnvio = false;
+  fallasPendientes = 0;
+  entidadChat = '';
+  prospecto = { PHONE: [] };
   contacto = { PHONE: [{ VALUE: '+56912345678', VALUE_TYPE: 'MOBILE' }] };
   _limpiarCacheBrochureArchivo();
 }
@@ -194,6 +207,49 @@ test('sin contacto no se envía a ninguna parte', async () => {
   assert.equal(r.enviado, false);
   assert.equal(r.motivo, 'sin_telefono');
   assert.equal(enviados.length, 0);
+});
+
+// ── El archivo no salía casi nunca: 322 de 338 brochures cayeron al enlace (07 al 15-12-2026) ────────
+test('el archivo va al chat donde escribe la persona, aunque la ficha traiga otro número', async () => {
+  reset();
+  entidadChat = 'ank_chats_app24_ca_whats_app|31|573001112233|850565';
+  const r: any = await enviarBrochurePorWhatsApp('Maestría en Psicología', { contact: 700 }, auth, 9001);
+  assert.equal(r.enviado, true);
+  assert.equal(enviados[0].phoneE164, '+573001112233');
+});
+
+test('quien escribe con nombre de usuario de WhatsApp (sin teléfono) lo recibe por su id', async () => {
+  reset();
+  entidadChat = 'ank_chats_app24_ca_whats_app|31|CO.1234567890123456|850565';
+  contacto = { PHONE: [] };
+  const r: any = await enviarBrochurePorWhatsApp('Maestría en Psicología', {}, auth, 9002);
+  assert.equal(r.enviado, true);
+  assert.equal(enviados[0].phoneE164, 'CO.1234567890123456');
+});
+
+test('sin contacto, el teléfono sale del prospecto (el chat de un anuncio llega enlazado a él)', async () => {
+  reset();
+  contacto = { PHONE: [] };
+  prospecto = { PHONE: [{ VALUE: '+56 9 8765 4321' }] };
+  const r: any = await enviarBrochurePorWhatsApp('Maestría en Psicología', { lead: 800 }, auth);
+  assert.equal(r.enviado, true);
+  assert.equal(enviados[0].phoneE164, '+56987654321');
+});
+
+test('si Bitrix no deja leer el chat, se usa la ficha', async () => {
+  reset();
+  entidadChat = '';
+  const r: any = await enviarBrochurePorWhatsApp('Maestría en Psicología', { contact: 700 }, auth, 9003);
+  assert.equal(r.enviado, true);
+  assert.equal(enviados[0].phoneE164, '+56912345678');
+});
+
+test('un fallo pasajero de ChatApp se reintenta una vez y el archivo sale', async () => {
+  reset();
+  fallasPendientes = 1;
+  const r: any = await enviarBrochurePorWhatsApp('Maestría en Psicología', { contact: 700 }, auth);
+  assert.equal(r.enviado, true);
+  assert.equal(enviados.length, 1);
 });
 
 // ── Los dos bugs del 16-10 ───────────────────────────────────────────────────────────────────────

@@ -2,6 +2,7 @@ import { callCrm, callCrmEnvelope } from '../bitrix/client';
 import { config } from '../config';
 import { log } from '../log';
 import type { Auth } from '../store';
+import { remitenteDelChat } from './listaBlanca';
 
 /**
  * El brochure como ARCHIVO, no como enlace.
@@ -155,18 +156,49 @@ export function _limpiarCacheBrochureArchivo(): void {
   cache = null;
 }
 
-/** Teléfono de WhatsApp de la persona, desde su ficha de contacto. */
-async function telefonoDelContacto(contactId: number | undefined, auth: Auth): Promise<string | null> {
-  if (!contactId) return null;
-  try {
-    const c: any = await callCrm('crm.contact.get', { id: contactId, select: ['PHONE'] }, auth);
-    const bruto = Array.isArray(c?.PHONE) ? String(c.PHONE[0]?.VALUE ?? '') : '';
-    const limpio = bruto.replace(/[\s()-]/g, '');
-    return /^\+?[1-9]\d{7,14}$/.test(limpio) ? limpio : null;
-  } catch (e) {
-    log.warn('brochureArchivo: no se pudo leer el teléfono del contacto', { err: String(e), contactId });
-    return null;
+/** Un teléfono de WhatsApp bien formado, o null. */
+function telefonoValido(bruto: unknown): string | null {
+  const limpio = String(bruto ?? '').replace(/[\s()-]/g, '');
+  return /^\+?[1-9]\d{7,14}$/.test(limpio) ? limpio : null;
+}
+
+/**
+ * Teléfono de la persona desde su ficha: el contacto y, si no tiene, el prospecto.
+ *
+ * En los chats de los anuncios de clic a WhatsApp el chat llega enlazado al prospecto o a la negociación y el
+ * contacto aparece recién al convertirlo, o no aparece: mirar solo el contacto dejó 322 de 338 brochures como
+ * enlace entre el 07 y el 15-12-2026 («sin_telefono»).
+ */
+async function telefonoDeLaFicha(entities: { contact?: number; lead?: number }, auth: Auth): Promise<string | null> {
+  for (const [metodo, id] of [
+    ['crm.contact.get', entities?.contact],
+    ['crm.lead.get', entities?.lead],
+  ] as const) {
+    if (!id) continue;
+    try {
+      const f: any = await callCrm(metodo, { id, select: ['PHONE'] }, auth);
+      const tel = telefonoValido(Array.isArray(f?.PHONE) ? f.PHONE[0]?.VALUE : '');
+      if (tel) return tel;
+    } catch (e) {
+      log.warn('brochureArchivo: no se pudo leer el teléfono de la ficha', { err: String(e), metodo, id });
+    }
   }
+  return null;
+}
+
+/**
+ * A quién se le manda el archivo: a quien escribe en ESTE chat. Sale del identificador del chat de Open Lines
+ * (el teléfono, o el id «CO.…» de quien usa nombre de usuario de WhatsApp y no muestra el número), que es
+ * exactamente el chat de ChatApp donde está la conversación. La ficha del CRM puede traer otro número, o
+ * ninguno, y el brochure tiene que llegar a la misma conversación.
+ */
+async function destinoDelArchivo(entities: { contact?: number; lead?: number }, auth: Auth, chatId?: string | number): Promise<string | null> {
+  const remitente = await remitenteDelChat(chatId, auth);
+  if (remitente) {
+    if (/^\d{8,15}$/.test(remitente)) return '+' + remitente;
+    if (/^CO\.\d+$/i.test(remitente)) return remitente;
+  }
+  return telefonoDeLaFicha(entities, auth);
 }
 
 export type EnvioBrochure =
@@ -178,35 +210,42 @@ export type EnvioBrochure =
  *
  * Sale por ChatApp y no por Canales Abiertos porque `imbot.message.add` solo envía texto. Es el
  * mismo número por el que conversa el bot, así que para la persona es un archivo más en la misma
- * conversación.
+ * conversación. El destino es quien escribe en el chat (`chatId`); la ficha del CRM es solo el respaldo.
  *
- * Nunca lanza: si algo falla, quien llama sigue entregando el enlace, que es el comportamiento
- * anterior. Quedarse sin brochure por un problema de envío sería peor que mandar un enlace.
+ * Nunca lanza. Quien llama decide qué hacer si no se pudo: en Carver NO se pega el enlace de Bitrix (pedido del
+ * usuario del 15-12-2026: el brochure tiene que llegar como archivo), se promete y se registra la solicitud.
  */
 export async function enviarBrochurePorWhatsApp(
   programa: string,
-  entities: { contact?: number },
+  entities: { contact?: number; lead?: number },
   auth: Auth,
+  chatId?: string | number,
 ): Promise<EnvioBrochure> {
   if (!config.driveFolderBrochuresCarver || !config.chatappLicenseId) return { enviado: false, motivo: 'desactivado' };
-  const tel = await telefonoDelContacto(entities?.contact, auth);
-  if (!tel) return { enviado: false, motivo: 'sin_telefono' };
+  const destino = await destinoDelArchivo(entities, auth, chatId);
+  if (!destino) return { enviado: false, motivo: 'sin_telefono' };
   const archivo = await archivoDelBrochure(programa, auth);
   if (!archivo.ok) return { enviado: false, motivo: 'sin_archivo' };
   try {
     const { enviarArchivo } = await import('../whatsapp/chatapp');
-    const r = await enviarArchivo({
-      phoneE164: tel,
-      url: archivo.url,
-      nombreArchivo: archivo.nombre,
-      descripcion: `Brochure — ${programa}`,
-    });
-    if (!r.ok) {
-      log.warn('brochureArchivo: ChatApp rechazó el envío', { err: r.error, programa });
-      return { enviado: false, motivo: 'fallo_envio' };
+    // Dos intentos: sin enlace de respaldo, un fallo pasajero de ChatApp dejaría a la persona sin brochure.
+    let error = '';
+    for (let intento = 1; intento <= 2; intento++) {
+      const r = await enviarArchivo({
+        phoneE164: destino,
+        url: archivo.url,
+        nombreArchivo: archivo.nombre,
+        descripcion: `Brochure — ${programa}`,
+      });
+      if (r.ok) {
+        log.info('brochure enviado como PDF por WhatsApp', { programa, archivo: archivo.nombre, intento });
+        return { enviado: true, nombre: archivo.nombre };
+      }
+      error = r.error;
+      if (intento === 1) await new Promise((ok) => setTimeout(ok, 1500));
     }
-    log.info('brochure enviado como PDF por WhatsApp', { programa, archivo: archivo.nombre });
-    return { enviado: true, nombre: archivo.nombre };
+    log.warn('brochureArchivo: ChatApp rechazó el envío', { err: error, programa });
+    return { enviado: false, motivo: 'fallo_envio' };
   } catch (e) {
     log.warn('brochureArchivo: falló el envío', { err: String(e), programa });
     return { enviado: false, motivo: 'fallo_envio' };

@@ -13,7 +13,7 @@ import { iniciarLlamadaSaliente } from '../voice/outbound';
 import { markHumanTakeover, getSession, saveSession, marcarTraspaso } from '../session';
 import { cancelarSeguimiento } from './seguimiento';
 import { callBitrix, callCrm } from '../bitrix/client';
-import { once, getJson, setJson } from '../store/kv';
+import { once, getJson, setJson, kvDel } from '../store/kv';
 import { marca } from '../marca';
 import { preguntaPorCostosAdicionales } from '../core/guardRespuesta';
 import { obtenerBrochure } from '../core/brochures';
@@ -328,7 +328,7 @@ export async function executeTool(name: string, input: any, ctx: AgentContext): 
           // navegador y mucha gente no lo hace; el archivo le queda en el telefono. Si no se puede
           // —no hay PDF de ese programa, no hay telefono, ChatApp falla— se entrega el enlace, que
           // es el comportamiento de siempre.
-          const envio = await enviarBrochurePorWhatsApp(r.programa, ctx.crmEntities ?? {}, ctx.auth);
+          const envio = await enviarBrochurePorWhatsApp(r.programa, ctx.crmEntities ?? {}, ctx.auth, ctx.chatId);
           await audit({
             type: 'brochure',
             dialogId: ctx.conversationId,
@@ -342,6 +342,22 @@ export async function executeTool(name: string, input: any, ctx: AgentContext): 
               nota:
                 'El PDF ya se le envió a su WhatsApp, en este mismo momento. NO pegues ningún enlace: ' +
                 'dile en una frase breve que se lo acabas de enviar y pregúntale si tiene dudas del programa.',
+            };
+          }
+          // Con el envío de archivos activo (Carver) NO se pega el enlace de Bitrix: el brochure tiene que llegar como
+          // archivo (pedido del usuario del 15-12-2026). Se promete, se registra la solicitud para que una persona lo
+          // mande y se libera la marca de «ya enviado», para poder reintentar. Sin envío de archivos (Postgrados,
+          // motivo 'desactivado') sigue el enlace de siempre.
+          if (envio.motivo !== 'desactivado') {
+            await kvDel(enviadoKey).catch(() => {});
+            return {
+              ok: false,
+              programa: r.programa,
+              motivo: 'archivo_no_enviado',
+              nota:
+                'No pude enviarle el PDF en este momento. NO compartas ningún enlace. Dile en una frase que se lo harás ' +
+                'llegar por este mismo chat en breve, y registra la solicitud con registrar_interes_crm ' +
+                '(comentario: "Solicitó el brochure de <programa>; el archivo no salió").',
             };
           }
         }
