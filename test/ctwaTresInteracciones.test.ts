@@ -14,6 +14,8 @@ process.env.HORARIO_ASESORES_ACTIVO = 'false';
 process.env.ASESORES_SIN_BOT = '';
 
 const PUNTO_DE_ENTRADA = 62741;
+/** «Resp. Autom.»: a su nombre queda la negociación mientras el bot la retiene (CTWA_RESPONSABLE_RETENIDA). */
+const RESP_AUTOMATICO = 45;
 const BASTHIAN = 668179;
 const GABRIELA = 233459;
 
@@ -150,6 +152,7 @@ function preparar(opciones: { interacciones?: number } = {}) {
     ctwaInteracciones: opciones.interacciones ?? 3,
     ctwaNegociacionNuevaMin: 60,
     ctwaEtapaRetenida: 'C73:UC_KY8NN7',
+    ctwaResponsableRetenida: RESP_AUTOMATICO,
   });
   marcarEnContexto = {};
   fallaActualizar = false;
@@ -166,13 +169,13 @@ test('con la retención apagada, un chat de clic a WhatsApp va al asesor desde e
   assert.equal(dueno(c), BASTHIAN, 'la negociación no se tocó');
 });
 
-test('la negociación queda a nombre del punto de entrada y el bot atiende, hablando como el asesor previsto', async () => {
+test('la negociación queda a nombre de «Resp. Autom.» y el bot atiende, hablando como el asesor previsto', async () => {
   preparar();
   const c = await chatNuevo();
   identidades.length = 0;
   const r = await escribe(c);
   assert.equal(r.bot, true, 'el bot atiende el chat');
-  assert.equal(dueno(c), PUNTO_DE_ENTRADA, 'a nombre del punto de entrada');
+  assert.equal(dueno(c), RESP_AUTOMATICO, 'a nombre de «Resp. Autom.»');
   assert.equal(deals.get(c.dealId).STAGE_ID, 'C73:UC_KY8NN7', 'en «Contactando», no en «Info Urgente»');
   assert.equal(llamadas.filter((l) => l.method === 'crm.deal.update').length, 1, 'dueño y etapa en una sola llamada');
   assert.equal(await asesorPrevisto(c.dealId), BASTHIAN, 'se recuerda a quién le tocaba');
@@ -192,7 +195,7 @@ test('el mensaje que abre el chat no cuenta: a la tercera interacción siguiente
   await escribe(c, 'Hola, quiero más información'); // abre el chat: no cuenta
   await escribe(c, 'Me interesa la maestría en MBA'); // 1
   await escribe(c, '¿Cuánto cuesta?'); // 2
-  assert.equal(dueno(c), PUNTO_DE_ENTRADA, 'con dos interacciones sigue retenida');
+  assert.equal(dueno(c), RESP_AUTOMATICO, 'con dos interacciones sigue retenida');
   assert.equal(cualquierTraspaso().length, 0, 'y el chat sigue con el bot');
   assert.equal((await estadoDeRetencion(c.dialogId, c.sesion))?.liberada, undefined);
 
@@ -220,7 +223,7 @@ test('con CTWA_INTERACCIONES_ANTES_DE_ASESOR=1, se libera a la primera interacci
   preparar({ interacciones: 1 });
   const c = await chatNuevo();
   await escribe(c);
-  assert.equal(dueno(c), PUNTO_DE_ENTRADA);
+  assert.equal(dueno(c), RESP_AUTOMATICO);
   await escribe(c, 'Me interesa');
   assert.equal(dueno(c), BASTHIAN);
 });
@@ -284,7 +287,7 @@ test('si el bot deriva en el mismo turno de la última interacción, no entrega 
   marcarEnContexto = { transferirAOperador: true, entregarA: 0 };
   await escribe(c, 'Quiero hablar con una persona');
   assert.equal(cualquierTraspaso().length, 1, 'una sola entrega: la de la derivación');
-  assert.equal(dueno(c), PUNTO_DE_ENTRADA, 'la negociación se queda con la coordinadora');
+  assert.equal(dueno(c), RESP_AUTOMATICO, 'la negociación no se mueve: la reasigna la derivación, que no corre en esta prueba');
 });
 
 test('sin CTWA_ETAPA_RETENIDA la etapa no se toca', async () => {
@@ -292,8 +295,39 @@ test('sin CTWA_ETAPA_RETENIDA la etapa no se toca', async () => {
   config.ctwaEtapaRetenida = '';
   const c = await chatNuevo();
   await escribe(c);
-  assert.equal(dueno(c), PUNTO_DE_ENTRADA);
+  assert.equal(dueno(c), RESP_AUTOMATICO);
   assert.equal(deals.get(c.dealId).STAGE_ID, 'C73:PREPARATION', 'sigue donde la dejó el robot');
   const mover = llamadas.find((l) => l.method === 'crm.deal.update');
   assert.equal('STAGE_ID' in mover!.params.fields, false);
+});
+
+test('una negociación que ya está a nombre del responsable de espera no se retiene', async () => {
+  preparar();
+  const c = await chatNuevo({ duenoInicial: RESP_AUTOMATICO });
+  const r = await escribe(c);
+  assert.equal(r.bot, false);
+  assert.ok(auditorias.some((a) => a.type === 'ctwa_no_retenida' && a.detail.motivo === 'sin_asesor'));
+});
+
+test('las retenidas a nombre del punto de entrada antes del cambio se liberan igual, con el nombre del asesor previsto', async () => {
+  preparar();
+  const c = await chatNuevo();
+  identidades.length = 0;
+  await escribe(c);
+  deals.get(c.dealId).ASSIGNED_BY_ID = String(PUNTO_DE_ENTRADA); // como quedaron las primeras, antes de «Resp. Autom.»
+  await escribe(c, 'Me interesa');
+  await escribe(c, '¿Cuánto cuesta?');
+  assert.equal(dueno(c), PUNTO_DE_ENTRADA, 'sigue retenida');
+  await escribe(c, '¿Tiene cuotas?');
+  assert.equal(dueno(c), BASTHIAN, 'vuelve al asesor previsto');
+  assert.equal(llamadas.find((l) => l.method === 'imopenlines.bot.session.transfer')?.params.USER_ID, BASTHIAN);
+  assert.ok(identidades.every((i) => i === 'Basthian Sepúlveda'), 'y el bot habló siempre como él');
+});
+
+test('sin CTWA_RESPONSABLE_RETENIDA la negociación espera con el punto de entrada', async () => {
+  preparar();
+  config.ctwaResponsableRetenida = 0;
+  const c = await chatNuevo();
+  await escribe(c);
+  assert.equal(dueno(c), PUNTO_DE_ENTRADA);
 });

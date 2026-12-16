@@ -1,3 +1,4 @@
+import { config } from '../config';
 import * as kv from '../store/kv';
 
 /**
@@ -10,6 +11,19 @@ import * as kv from '../store/kv';
  * unas pocas funciones no rompa a directory.ts al cargarlo.
  */
 const KEY = (dealId: number) => `ctwa:previsto:${dealId}`;
+
+/** A nombre de quién queda la negociación mientras se retiene: CTWA_RESPONSABLE_RETENIDA, y sin ella el punto de entrada. */
+export function responsableDeRetencion(): number {
+  return config.ctwaResponsableRetenida || config.derivarATodo;
+}
+
+/**
+ * ¿Este es el dueño con que el bot deja una negociación retenida? Cuenta también el punto de entrada: así se reconocen las que
+ * se retuvieron a su nombre antes de que existiera CTWA_RESPONSABLE_RETENIDA, y las que él recibió al derivar el bot.
+ */
+export function esDuenoDeRetencion(dueno: number): boolean {
+  return !!dueno && (dueno === responsableDeRetencion() || dueno === config.derivarATodo);
+}
 const TTL_SEC = 30 * 24 * 3600;
 
 export async function marcarAsesorPrevisto(dealId: number, asesor: number): Promise<void> {

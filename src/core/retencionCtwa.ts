@@ -8,7 +8,7 @@ import { getUsuarios } from '../crm/directory';
 import { esAsesorValido } from '../crm/equipo';
 import { esAsesorSinBot } from '../crm/asesorSinBot';
 import { entregarSesion, negociacionDelChat } from '../crm/entregaChat';
-import { marcarAsesorPrevisto, olvidarAsesorPrevisto } from '../crm/asesorPrevisto';
+import { esDuenoDeRetencion, marcarAsesorPrevisto, olvidarAsesorPrevisto, responsableDeRetencion } from '../crm/asesorPrevisto';
 import type { CrmEntities } from '../crm/entities';
 import { llegadaDeLaSesion, retencionCtwaActiva } from './botPorAnuncio';
 
@@ -20,7 +20,8 @@ import { llegadaDeLaSesion, retencionCtwaActiva } from './botPorAnuncio';
  * Cómo funciona:
  *  - Un chat es de clic a WhatsApp si Meta avisó de un anuncio para esa persona (core/botPorAnuncio.ts).
  *  - Bitrix, al convertir el lead en negociación, le pone un asesor en el mismo segundo. Al primer mensaje, el bot lo
- *    anota como asesor previsto y deja la negociación a nombre del punto de entrada (BITRIX_DERIVAR_A). El chat lo
+ *    anota como asesor previsto y deja la negociación a nombre del responsable de espera (CTWA_RESPONSABLE_RETENIDA; sin ella, el
+ *    punto de entrada BITRIX_DERIVAR_A) y en la etapa de espera (CTWA_ETAPA_RETENIDA). El chat lo
  *    atiende el bot, y habla con el nombre del asesor previsto para que la persona vea siempre el mismo (crm/directory.ts).
  *  - El mensaje con que la persona abre el chat (el prellenado del anuncio) no cuenta: son las interacciones que
  *    siguen. A la última, la negociación vuelve al asesor previsto y el chat se le entrega, como si fuera una
@@ -30,7 +31,8 @@ import { llegadaDeLaSesion, retencionCtwaActiva } from './botPorAnuncio';
  * no, el chat sigue el camino de siempre (al dueño de la negociación, o al bot en los anuncios de ANUNCIOS_CON_BOT).
  *
  * Si una persona toma el chat antes (la coordinadora, porque el bot derivó o porque la persona lo pidió), la
- * negociación se queda a nombre del punto de entrada y la reparte ella: el bot ya no recibe mensajes de ese chat.
+ * negociación pasa al punto de entrada (derivarAResponsableFijo: un robot no es un asesor) y la reparte ella: el bot ya no
+ * recibe mensajes de ese chat.
  */
 
 export type EstadoRetencion = {
@@ -109,7 +111,7 @@ export async function iniciarRetencion(p: {
   let motivo: string | undefined;
   if (d?.CLOSED === 'Y') motivo = 'negociacion_cerrada';
   else if (!Number.isFinite(creada) || Date.now() - creada > config.ctwaNegociacionNuevaMin * 60_000) motivo = 'negociacion_antigua';
-  else if (!actual || actual === config.derivarATodo) motivo = 'sin_asesor';
+  else if (!actual || esDuenoDeRetencion(actual)) motivo = 'sin_asesor';
   else if (esAsesorSinBot(actual)) motivo = 'asesor_sin_bot';
   else {
     const [u] = await getUsuarios([actual], auth);
@@ -120,22 +122,22 @@ export async function iniciarRetencion(p: {
     return guardar(dialogId, sesion, { ...base, aplica: false, motivo, dealId: neg.id });
   }
 
-  // El asesor previsto se anota ANTES de mover la negociación: el bot nunca debe verla a nombre del punto de entrada sin saberlo.
+  // El asesor previsto se anota ANTES de mover la negociación: el bot nunca debe verla a nombre del responsable de espera sin saberlo.
   await marcarAsesorPrevisto(neg.id, actual);
   let etapaAnterior = '';
   try {
-    // Sin evento en el flujo de actividad: dejar la negociación a nombre del punto de entrada no es una novedad para nadie.
+    // Sin evento en el flujo de actividad: dejar la negociación a nombre del responsable de espera no es una novedad para nadie.
     // Y en la etapa de espera (CTWA_ETAPA_RETENIDA), en la misma llamada: «Info Urgente», donde la deja el robot de Bitrix, es para el asesor.
     const etapa = config.ctwaEtapaRetenida && String(d?.STAGE_ID ?? '') !== config.ctwaEtapaRetenida ? config.ctwaEtapaRetenida : '';
     etapaAnterior = etapa ? String(d?.STAGE_ID ?? '') : '';
     await callCrm(
       'crm.deal.update',
-      { id: neg.id, fields: { ASSIGNED_BY_ID: config.derivarATodo, ...(etapa ? { STAGE_ID: etapa } : {}) }, params: { REGISTER_SONET_EVENT: 'N' } },
+      { id: neg.id, fields: { ASSIGNED_BY_ID: responsableDeRetencion(), ...(etapa ? { STAGE_ID: etapa } : {}) }, params: { REGISTER_SONET_EVENT: 'N' } },
       auth,
     );
   } catch (e) {
     await olvidarAsesorPrevisto(neg.id);
-    log.warn('retención clic a WhatsApp: no se pudo dejar la negociación a nombre del punto de entrada; el chat sigue su camino', { err: String(e), dealId: neg.id });
+    log.warn('retención clic a WhatsApp: no se pudo dejar la negociación a nombre del responsable de espera; el chat sigue su camino', { err: String(e), dealId: neg.id });
     return guardar(dialogId, sesion, { ...base, aplica: false, motivo: 'no_se_pudo_retener', dealId: neg.id });
   }
   await callCrm(
@@ -145,7 +147,7 @@ export async function iniciarRetencion(p: {
         ENTITY_ID: neg.id,
         ENTITY_TYPE: 'deal',
         COMMENT:
-          `⏳ Clic a WhatsApp: el asistente retiene esta negociación a nombre del punto de entrada (usuario ${config.derivarATodo}) ` +
+          `⏳ Clic a WhatsApp: el asistente retiene esta negociación a nombre del responsable de espera (usuario ${responsableDeRetencion()}) ` +
           `hasta que la persona lleve ${config.ctwaInteracciones} interacciones. Asesor que la recibirá: usuario ${actual}, el que le asignó Bitrix.` +
           (etapaAnterior ? ` La dejó en la etapa ${config.ctwaEtapaRetenida} (estaba en ${etapaAnterior}).` : ''),
       },
@@ -198,7 +200,7 @@ export async function liberarRetencion(p: {
   try {
     const d: any = await callCrm('crm.deal.get', { id: e.dealId }, auth);
     const dueno = Number(d?.ASSIGNED_BY_ID ?? 0);
-    if (dueno === config.derivarATodo && d?.CLOSED !== 'Y') {
+    if (esDuenoDeRetencion(dueno) && d?.CLOSED !== 'Y') {
       const [u] = await getUsuarios([asesor], auth);
       if (esAsesorValido(u)) {
         await callCrm('crm.deal.update', { id: e.dealId, fields: { ASSIGNED_BY_ID: asesor } }, auth);
@@ -215,11 +217,11 @@ export async function liberarRetencion(p: {
           auth,
         ).catch((err) => log.warn('retención clic a WhatsApp: no se pudo dejar la nota de liberación', { err: String(err), dealId: e.dealId }));
       } else {
-        asesor = 0; // el asesor previsto ya no puede atender: queda con el punto de entrada, que la reparte
+        asesor = 0; // el asesor previsto ya no puede atender: queda donde está, y la coordinadora la reparte
       }
     } else {
       // Alguien la movió mientras el bot atendía: se respeta.
-      const [u] = dueno && dueno !== config.derivarATodo ? await getUsuarios([dueno], auth) : [];
+      const [u] = dueno && !esDuenoDeRetencion(dueno) ? await getUsuarios([dueno], auth) : [];
       asesor = esAsesorValido(u) ? dueno : 0;
     }
   } catch (err) {

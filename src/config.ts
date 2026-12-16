@@ -499,6 +499,9 @@ export const config = {
   // Etapa en que queda la negociación mientras el bot la retiene (p. ej. «Contactando» del embudo 73: C73:UC_KY8NN7). Bitrix la
   // deja en «Info Urgente» a los pocos segundos de nacer, y eso es para el asesor que la va a trabajar. Vacía = no se mueve.
   ctwaEtapaRetenida: (process.env.CTWA_ETAPA_RETENIDA ?? '').trim(),
+  // A nombre de quién queda la negociación mientras el bot la retiene (p. ej. 45, «Resp. Autom.»). Sin la variable, el punto
+  // de entrada (BITRIX_DERIVAR_A). Si el bot deriva mientras tanto, el punto de entrada la recibe: un robot no es un asesor.
+  ctwaResponsableRetenida: Number(process.env.CTWA_RESPONSABLE_RETENIDA ?? 0) || 0,
   // "Ritmo humano": antes de responder, el bot muestra "escribiendo…" y espera un tiempo ALEATORIO en
   // [min, max] segundos, para que no parezca un bot que contesta al instante. max<=0 lo desactiva
   // (responde de inmediato, como antes). Ver core/ritmoHumano.ts.

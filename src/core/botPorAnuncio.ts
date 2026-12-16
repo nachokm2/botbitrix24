@@ -1,4 +1,5 @@
 import { config } from '../config';
+import { responsableDeRetencion } from '../crm/asesorPrevisto';
 import { datosDelAnuncio } from '../crm/anuncioWhatsApp';
 import { log } from '../log';
 import { audit } from '../obs/audit';
@@ -48,11 +49,11 @@ async function anuncioDe(dialogId: string, chatId: unknown, auth: Auth): Promise
 }
 
 /**
- * ¿Está encendida la retención de los chats de clic a WhatsApp (core/retencionCtwa.ts)? Pide el punto de entrada, que
- * es a nombre de quien queda la negociación mientras el bot la retiene.
+ * ¿Está encendida la retención de los chats de clic a WhatsApp (core/retencionCtwa.ts)? Pide el responsable de espera
+ * (CTWA_RESPONSABLE_RETENIDA o, sin ella, el punto de entrada): a su nombre queda la negociación mientras el bot la retiene.
  */
 export function retencionCtwaActiva(): boolean {
-  return config.ctwaInteracciones > 0 && config.derivarATodo > 0;
+  return config.ctwaInteracciones > 0 && responsableDeRetencion() > 0;
 }
 
 /**
