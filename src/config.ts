@@ -488,6 +488,14 @@ export const config = {
     .filter(Boolean),
   // Cuánto espera el primer mensaje de una sesión el aviso de Meta del anuncio, que llega por otro camino.
   anunciosConBotEsperaS: Number(process.env.ANUNCIOS_CON_BOT_ESPERA_S ?? 20) || 0,
+  // Clic a WhatsApp: cuántas interacciones del cliente (sin contar el mensaje con que abre el chat) esperan antes de
+  // asignarle un asesor. Mientras tanto el bot atiende el chat y la negociación queda a nombre del punto de entrada
+  // (BITRIX_DERIVAR_A); a la última, la negociación vuelve al asesor que le puso Bitrix y el chat se le entrega.
+  // 0 = apagado (cada chat va al asesor desde el primer mensaje, como siempre). Pedido del usuario del 16-12-2026.
+  // Ver core/retencionCtwa.ts.
+  ctwaInteracciones: Math.max(0, Math.floor(Number(process.env.CTWA_INTERACCIONES_ANTES_DE_ASESOR ?? 0) || 0)),
+  // Solo se retiene una negociación recién nacida del chat: si es más vieja, ya la trabaja alguien y el chat sigue al dueño.
+  ctwaNegociacionNuevaMin: Number(process.env.CTWA_NEGOCIACION_NUEVA_MIN ?? 60) || 60,
   // "Ritmo humano": antes de responder, el bot muestra "escribiendo…" y espera un tiempo ALEATORIO en
   // [min, max] segundos, para que no parezca un bot que contesta al instante. max<=0 lo desactiva
   // (responde de inmediato, como antes). Ver core/ritmoHumano.ts.

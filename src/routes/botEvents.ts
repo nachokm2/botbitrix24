@@ -7,7 +7,7 @@ import { log } from '../log';
 import { runAgentTurn } from '../ai/agentLoop';
 import { procesarScoring } from '../ai/scoring';
 import { getHistory } from '../ai/memory';
-import { getSession, saveSession, sesionOpenLines, traspasoVigente, marcarTraspaso } from '../session';
+import { getSession, saveSession, sesionOpenLines, traspasoVigente, marcarTraspaso, markHumanTakeover } from '../session';
 import { once, getJson, setJson } from '../store/kv';
 import { esIlegible } from '../core/ilegible';
 import { inc } from '../obs/metrics';
@@ -22,7 +22,9 @@ import { esAsesorValido } from '../crm/equipo';
 import { asesoresDisponibles, motivoHorario } from '../core/horarioAsesores';
 import { hayOperadorEnElChat } from '../crm/operadorEnChat';
 import { listaBlancaActiva, puedeResponder, lineaDelChat, telefonoDelChat } from '../core/listaBlanca';
-import { atiendePorAnuncio } from '../core/botPorAnuncio';
+import { atiendePorAnuncio, retencionCtwaActiva } from '../core/botPorAnuncio';
+import { iniciarRetencion, registrarInteraccion, liberarRetencion } from '../core/retencionCtwa';
+import { vigilarDerivacion } from '../crm/vigilanciaDerivaciones';
 import { fichaSiEsInternacional, perfilInternacional, urlsDeLaFicha, urlsPermitidasInternacional } from '../core/internacional';
 import { atenderMensajeDelEquipo } from '../ai/asistenteEquipo';
 import {
@@ -203,10 +205,14 @@ async function handle(req: Request) {
     // y los del modo internacional (India), que no tienen asesores que los tomen (usuario, 10-12-2026).
     // El internacional va primero: se resuelve con el teléfono, y la espera del aviso del anuncio (hasta
     // ANUNCIOS_CON_BOT_ESPERA_S) le sumaría 20 segundos a la primera respuesta.
+    // Los chats de clic a WhatsApp que el bot retiene hasta las primeras interacciones (core/retencionCtwa.ts) también
+    // los atiende, aunque su anuncio no esté en la lista: la negociación queda a nombre del punto de entrada mientras tanto.
     const atiendeIgual =
       enLaLista ||
       !!(await fichaSiEsInternacional({ dialogId, telefono: () => telefonoDelChat(chatId, auth), textos: [message ?? ''] })) ||
-      (await atiendePorAnuncio({ dialogId, sesion, chatId, auth }));
+      (await atiendePorAnuncio({ dialogId, sesion, chatId, auth })) ||
+      (retencionCtwaActiva() &&
+        !!(await iniciarRetencion({ dialogId, sesion, chatId, entidades: await resolveAllEntities(params, chatId, auth), auth }).catch(() => null))?.aplica);
     if (!atiendeIgual) {
       // Callar no basta. Si Bitrix tiene el bot asignado a esa línea con "No transferir", nadie más
       // recibe el chat y el cliente le escribe al vacío: el 31-10-2026 alguien mandó cuatro "Hola"
@@ -517,6 +523,22 @@ async function handle(req: Request) {
     return log.info('botMessage: el responsable atiende sin el bot; bot en silencio', { dialogId, asesorSinBot, entregada });
   }
 
+  // Clic a WhatsApp: la persona no pasa a un asesor hasta que lleva CTWA_INTERACCIONES_ANTES_DE_ASESOR interacciones
+  // (core/retencionCtwa.ts). El mensaje que abre el chat no cuenta. Se cuenta acá, donde el bot ya se compromete a
+  // responder: los mensajes que se callan o se entregan a una persona no suman. En el modo internacional no hay asesores.
+  let liberarAlFinal = false;
+  if (!internacional) {
+    const retencion = await iniciarRetencion({ dialogId, sesion, chatId, entidades: crmEntities, auth }).catch((e) => {
+      log.warn('retención clic a WhatsApp falló; el chat sigue su camino', { err: String(e), dialogId });
+      return null;
+    });
+    if (retencion?.aplica && !retencion.liberada) {
+      const r = await registrarInteraccion(dialogId, sesion);
+      liberarAlFinal = !!r?.completa;
+      log.info('retención clic a WhatsApp: interacción', { dialogId, interacciones: r?.interacciones, completa: liberarAlFinal });
+    }
+  }
+
   // Si la conversación es de un programa piloto, el deal queda con SU asesor desde el primer mensaje,
   // sin esperar a que la persona entregue datos. Antes la asignación solo se disparaba al capturar un
   // dato, al escalar o por silencio: quien preguntaba y no dejaba nada se quedaba con el responsable
@@ -692,6 +714,23 @@ async function handle(req: Request) {
       log.warn('no se pudo entregar la sesión al operador', { err: String(e), dialogId, chatId });
     }
   }
+  // Clic a WhatsApp: con las interacciones completas, la negociación vuelve al asesor previsto y el chat se le entrega.
+  // Si en este mismo turno el bot derivó (escalar_a_humano), el chat ya fue al punto de entrada y la negociación se
+  // queda con él: la reparte la coordinadora, y no se entrega dos veces.
+  let liberada = false;
+  if (liberarAlFinal && !ctxTurno.transferirAOperador) {
+    const l = await liberarRetencion({ dialogId, sesion, chatId, auth, entregarChat: true }).catch((e) => {
+      log.warn('retención clic a WhatsApp: no se pudo liberar', { err: String(e), dialogId });
+      return null;
+    });
+    if (l) {
+      liberada = true;
+      await markHumanTakeover(dialogId);
+      if (marca.traspasoPorSesion) await marcarTraspaso(dialogId, sesion, 'ctwa_interacciones');
+      void cancelarSeguimiento(dialogId);
+      if (crmEntities?.deal) void vigilarDerivacion(crmEntities.deal, dialogId);
+    }
+  }
   // Si el bot le acaba de prometer que no le escribe más, se cumple: queda la baja y no sale ningún
   // recordatorio. Antes solo contaba lo que escribía la persona, y en el chat 1593997 el bot dijo nueve
   // veces «no le escribo más» mientras los recordatorios seguían saliendo.
@@ -721,7 +760,7 @@ async function handle(req: Request) {
       // Si lo había pedido, Meta se entera de que esta persona del anuncio quiere matricularse (19-11-2026).
       void registrarSolicitudInternacional({ dialogId, dealId: crmEntities?.deal, mensajeCliente: turnText, auth }).catch(() => {});
     }
-  } else {
+  } else if (!liberada) {
     void programarSeguimiento(dialogId, crmEntities, sesion); // si el cliente no vuelve a escribir: recordatorio y, si sigue en silencio, transferencia al asesor (ver ai/seguimiento.ts)
   }
 
@@ -748,7 +787,7 @@ async function handle(req: Request) {
 
   // Lead scoring en segundo plano (Haiku): puntúa, mueve etapa del deal y auto-escala si el score es alto.
   // No en el modo internacional: auto-escalar entrega el chat a un asesor que no existe.
-  if (!internacional) {
+  if (!internacional && !liberada) {
     void procesarScoring({ dialogId, chatId, botId, crmEntities, auth, sesionOpenLines: sesion }).catch((e) =>
       log.warn('procesarScoring falló', { err: String(e) }),
     );

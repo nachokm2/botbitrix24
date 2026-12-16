@@ -1,6 +1,7 @@
 import { callCrm } from '../bitrix/client';
 import { config } from '../config';
 import { esAsesorValido } from './equipo';
+import { asesorPrevisto } from './asesorPrevisto';
 import { contactoDelAsesor } from './contactoAsesores';
 import { marca } from '../marca';
 import { log } from '../log';
@@ -270,7 +271,13 @@ export async function getIdentidadAsesor(
       metodo[0] === 'crm.deal.get' &&
       config.embudosPropios.length > 0 &&
       !config.embudosPropios.includes(Number(categoria ?? -1));
-    const asignado = Number(r?.ASSIGNED_BY_ID ?? r?.assignedById ?? 0);
+    const dueno = Number(r?.ASSIGNED_BY_ID ?? r?.assignedById ?? 0);
+    // Una negociación de clic a WhatsApp que el bot retiene (core/retencionCtwa.ts) está a nombre del punto de
+    // entrada hasta la última interacción: el bot sigue hablando como el asesor que Bitrix le puso y que la va a
+    // recibir, para que la persona vea el mismo nombre antes y después del traspaso.
+    const esNegociacion = !!negociacion || metodo[0] === 'crm.deal.get';
+    const previsto = esNegociacion && dueno && dueno === config.derivarATodo ? await asesorPrevisto(Number(r?.ID ?? r?.id)) : 0;
+    const asignado = previsto || dueno;
     if (!asignado || embudoAjeno) {
       identidadCacheK.set(clave, { at: Date.now(), valor: null });
       return null;

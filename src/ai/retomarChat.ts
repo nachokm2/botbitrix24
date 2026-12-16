@@ -5,6 +5,7 @@ import { getState, type Auth } from '../store';
 import { config } from '../config';
 import { lineaDelChat } from '../core/listaBlanca';
 import { atendidoPorAnuncio } from '../core/botPorAnuncio';
+import { atendidoPorRetencion } from '../core/retencionCtwa';
 import { entradaInternacional, modoInternacionalConfigurado } from '../core/internacional';
 import { asesoresDisponibles } from '../core/horarioAsesores';
 import { getSession, saveSession, leerTraspaso, borrarTraspaso, PREFIJO_TRASPASO, type Traspaso } from '../session';
@@ -65,7 +66,7 @@ async function lineaRecordada(chatId: string, auth: Auth): Promise<string | null
  */
 async function loAtiendeElBot(dialogId: string, traspaso: Traspaso | null): Promise<boolean> {
   if (modoInternacionalConfigurado() && (await entradaInternacional(dialogId))) return true;
-  return atendidoPorAnuncio(dialogId, traspaso?.sesion ?? null);
+  return (await atendidoPorAnuncio(dialogId, traspaso?.sesion ?? null)) || (await atendidoPorRetencion(dialogId, traspaso?.sesion ?? null));
 }
 
 type Participante = { id?: number | string; name?: string; bot?: boolean; extranet?: boolean; connector?: boolean };

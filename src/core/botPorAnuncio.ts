@@ -22,6 +22,7 @@ import { normalizarRemitente, remitenteDelChat } from './listaBlanca';
 type Llegada = { anuncio: string; fecha: number };
 const LLEGADA_KEY = (remitente: string) => `wa:llegada-anuncio:${remitente}`;
 const DECISION_KEY = (dialogId: string, sesion: string | null) => `bot:por-anuncio:${dialogId}:${sesion ?? '-'}`;
+const LLEGADA_SESION_KEY = (dialogId: string, sesion: string | null) => `bot:llegada-sesion:${dialogId}:${sesion ?? '-'}`;
 /** La conversación que abre un anuncio de clic a WhatsApp es gratis 72 h: la de ese anuncio se atiende ese tiempo. */
 const VIGENCIA_SEG = 72 * 3600;
 const PASO_MS = 1000;
@@ -47,22 +48,45 @@ async function anuncioDe(dialogId: string, chatId: unknown, auth: Auth): Promise
 }
 
 /**
+ * ¿Está encendida la retención de los chats de clic a WhatsApp (core/retencionCtwa.ts)? Pide el punto de entrada, que
+ * es a nombre de quien queda la negociación mientras el bot la retiene.
+ */
+export function retencionCtwaActiva(): boolean {
+  return config.ctwaInteracciones > 0 && config.derivarATodo > 0;
+}
+
+/**
+ * El anuncio del que vino la sesión, o null si no vino de uno. La espera del aviso de Meta (hasta ANUNCIOS_CON_BOT_ESPERA_S)
+ * se paga una sola vez por sesión: el resultado queda guardado para quien lo pregunte después (la decisión del bot por
+ * anuncio y la retención de clic a WhatsApp). Sin saber quién escribe no se guarda: el mensaje siguiente vuelve a intentar.
+ */
+export async function llegadaDeLaSesion(p: { dialogId: string; sesion: string | null; chatId: unknown; auth: Auth }): Promise<Llegada | null | 'sin_remitente'> {
+  const clave = LLEGADA_SESION_KEY(p.dialogId, p.sesion);
+  const previa = await getJson<{ llegada: Llegada | null }>(clave).catch(() => null);
+  if (previa) return previa.llegada;
+  const llegada = await anuncioDe(p.dialogId, p.chatId, p.auth);
+  if (llegada !== 'sin_remitente') await setJson(clave, { llegada }, 3 * 86_400).catch(() => undefined);
+  return llegada;
+}
+
+/**
  * ¿El bot atiende este chat por el anuncio del que vino? Solo se consulta en una línea donde el bot no atiende.
- * Sin ANUNCIOS_CON_BOT, nunca.
+ * Sin ANUNCIOS_CON_BOT, nunca: la retención de clic a WhatsApp (core/retencionCtwa.ts) decide aparte, con la misma llegada.
  */
 export async function atiendePorAnuncio(p: { dialogId: string; sesion: string | null; chatId: unknown; auth: Auth }): Promise<boolean> {
-  if (!config.anunciosConBot.length) return false;
+  // Con la retención de clic a WhatsApp encendida, hay que mirar de qué anuncio vino cada chat aunque ANUNCIOS_CON_BOT esté vacía.
+  if (!config.anunciosConBot.length && !retencionCtwaActiva()) return false;
   const clave = DECISION_KEY(p.dialogId, p.sesion);
   const previa = await getJson<{ si: boolean }>(clave).catch(() => null);
   if (previa) return previa.si;
 
-  const llegada = await anuncioDe(p.dialogId, p.chatId, p.auth);
+  const llegada = await llegadaDeLaSesion(p);
   // Sin saber quién escribe no se decide: el mensaje siguiente vuelve a intentar.
   if (llegada === 'sin_remitente') return false;
   let si = false;
   let conjunto: string | undefined;
   let campana: string | undefined;
-  if (llegada) {
+  if (llegada && config.anunciosConBot.length) {
     si = config.anunciosConBot.includes(llegada.anuncio);
     if (!si) {
       ({ conjunto, campana } = await datosDelAnuncio(llegada.anuncio));
