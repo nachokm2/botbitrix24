@@ -235,6 +235,7 @@ test('el auditor diario sabe que los precios del modo internacional salen de su 
 test('devoluciones: se cuentan antes de pagar y la pregunta por la política no se deriva (Ignacio, 14-12-2026)', () => {
   const p = promptInternacional(FILAS);
   assert.match(p, /refund or cancellation policy, add ONE short sentence with it before they pay/);
+  assert.match(p, /Keep every condition PROGRAMME FACTS attach to the refund .* in that same sentence: never shorten it to "full refund"/);
   assert.match(p, /remaining instalments are still due once classes have started/);
   assert.match(p, /A question about the refund policy is not a refund request: answer it from PROGRAMME FACTS/);
   assert.match(p, /access sent by email \(say when only if PROGRAMME FACTS say it\)/);
