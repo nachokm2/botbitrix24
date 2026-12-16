@@ -122,9 +122,17 @@ export async function iniciarRetencion(p: {
 
   // El asesor previsto se anota ANTES de mover la negociación: el bot nunca debe verla a nombre del punto de entrada sin saberlo.
   await marcarAsesorPrevisto(neg.id, actual);
+  let etapaAnterior = '';
   try {
     // Sin evento en el flujo de actividad: dejar la negociación a nombre del punto de entrada no es una novedad para nadie.
-    await callCrm('crm.deal.update', { id: neg.id, fields: { ASSIGNED_BY_ID: config.derivarATodo }, params: { REGISTER_SONET_EVENT: 'N' } }, auth);
+    // Y en la etapa de espera (CTWA_ETAPA_RETENIDA), en la misma llamada: «Info Urgente», donde la deja el robot de Bitrix, es para el asesor.
+    const etapa = config.ctwaEtapaRetenida && String(d?.STAGE_ID ?? '') !== config.ctwaEtapaRetenida ? config.ctwaEtapaRetenida : '';
+    etapaAnterior = etapa ? String(d?.STAGE_ID ?? '') : '';
+    await callCrm(
+      'crm.deal.update',
+      { id: neg.id, fields: { ASSIGNED_BY_ID: config.derivarATodo, ...(etapa ? { STAGE_ID: etapa } : {}) }, params: { REGISTER_SONET_EVENT: 'N' } },
+      auth,
+    );
   } catch (e) {
     await olvidarAsesorPrevisto(neg.id);
     log.warn('retención clic a WhatsApp: no se pudo dejar la negociación a nombre del punto de entrada; el chat sigue su camino', { err: String(e), dealId: neg.id });
@@ -138,12 +146,13 @@ export async function iniciarRetencion(p: {
         ENTITY_TYPE: 'deal',
         COMMENT:
           `⏳ Clic a WhatsApp: el asistente retiene esta negociación a nombre del punto de entrada (usuario ${config.derivarATodo}) ` +
-          `hasta que la persona lleve ${config.ctwaInteracciones} interacciones. Asesor que la recibirá: usuario ${actual}, el que le asignó Bitrix.`,
+          `hasta que la persona lleve ${config.ctwaInteracciones} interacciones. Asesor que la recibirá: usuario ${actual}, el que le asignó Bitrix.` +
+          (etapaAnterior ? ` La dejó en la etapa ${config.ctwaEtapaRetenida} (estaba en ${etapaAnterior}).` : ''),
       },
     },
     auth,
   ).catch((e) => log.warn('retención clic a WhatsApp: no se pudo dejar la nota', { err: String(e), dealId: neg.id }));
-  void audit({ type: 'ctwa_retenida', dialogId, crmEntity: `deal#${neg.id}`, detail: { asesor: actual, interacciones: config.ctwaInteracciones } });
+  void audit({ type: 'ctwa_retenida', dialogId, crmEntity: `deal#${neg.id}`, detail: { asesor: actual, interacciones: config.ctwaInteracciones, etapaAnterior: etapaAnterior || null } });
   log.info('retención clic a WhatsApp: negociación retenida', { dialogId, dealId: neg.id, asesor: actual });
   return guardar(dialogId, sesion, { ...base, aplica: true, dealId: neg.id, asesor: actual });
 }

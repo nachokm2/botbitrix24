@@ -496,6 +496,9 @@ export const config = {
   ctwaInteracciones: Math.max(0, Math.floor(Number(process.env.CTWA_INTERACCIONES_ANTES_DE_ASESOR ?? 0) || 0)),
   // Solo se retiene una negociación recién nacida del chat: si es más vieja, ya la trabaja alguien y el chat sigue al dueño.
   ctwaNegociacionNuevaMin: Number(process.env.CTWA_NEGOCIACION_NUEVA_MIN ?? 60) || 60,
+  // Etapa en que queda la negociación mientras el bot la retiene (p. ej. «Contactando» del embudo 73: C73:UC_KY8NN7). Bitrix la
+  // deja en «Info Urgente» a los pocos segundos de nacer, y eso es para el asesor que la va a trabajar. Vacía = no se mueve.
+  ctwaEtapaRetenida: (process.env.CTWA_ETAPA_RETENIDA ?? '').trim(),
   // "Ritmo humano": antes de responder, el bot muestra "escribiendo…" y espera un tiempo ALEATORIO en
   // [min, max] segundos, para que no parezca un bot que contesta al instante. max<=0 lo desactiva
   // (responde de inmediato, como antes). Ver core/ritmoHumano.ts.

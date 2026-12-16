@@ -97,6 +97,7 @@ async function chatNuevo(opts: { dealId?: number; duenoInicial?: number; creadaH
     CATEGORY_ID: '73',
     CLOSED: 'N',
     ASSIGNED_BY_ID: String(opts.duenoInicial ?? BASTHIAN),
+    STAGE_ID: 'C73:PREPARATION', // «Info Urgente»: donde la deja el robot de Bitrix
     DATE_CREATE: ahoraIso(opts.creadaHaceMin ?? 0),
   });
   if (!opts.sinAnuncio) await anotarLlegadaPorAnuncio({ telefono, anuncio: '120256719331230285', fecha: Date.now() });
@@ -148,6 +149,7 @@ function preparar(opciones: { interacciones?: number } = {}) {
     anunciosConBotEsperaS: 0.3,
     ctwaInteracciones: opciones.interacciones ?? 3,
     ctwaNegociacionNuevaMin: 60,
+    ctwaEtapaRetenida: 'C73:UC_KY8NN7',
   });
   marcarEnContexto = {};
   fallaActualizar = false;
@@ -171,6 +173,8 @@ test('la negociación queda a nombre del punto de entrada y el bot atiende, habl
   const r = await escribe(c);
   assert.equal(r.bot, true, 'el bot atiende el chat');
   assert.equal(dueno(c), PUNTO_DE_ENTRADA, 'a nombre del punto de entrada');
+  assert.equal(deals.get(c.dealId).STAGE_ID, 'C73:UC_KY8NN7', 'en «Contactando», no en «Info Urgente»');
+  assert.equal(llamadas.filter((l) => l.method === 'crm.deal.update').length, 1, 'dueño y etapa en una sola llamada');
   assert.equal(await asesorPrevisto(c.dealId), BASTHIAN, 'se recuerda a quién le tocaba');
   assert.equal(identidades.at(-1), 'Basthian Sepúlveda', 'la persona ve el nombre del asesor, no el de la coordinadora');
   assert.equal(cualquierTraspaso().length, 0, 'el chat sigue con el bot');
@@ -194,6 +198,7 @@ test('el mensaje que abre el chat no cuenta: a la tercera interacción siguiente
 
   await escribe(c, '¿Tiene cuotas?'); // 3: ahora sí
   assert.equal(dueno(c), BASTHIAN, 'la negociación vuelve al asesor que le puso Bitrix');
+  assert.equal(deals.get(c.dealId).STAGE_ID, 'C73:UC_KY8NN7', 'y sigue en «Contactando»');
   const devolver = llamadas.filter((l) => l.method === 'crm.deal.update').at(-1);
   assert.equal(devolver?.params.params, undefined, 'al asesor sí se le avisa: es una asignación de verdad');
   const traspaso = llamadas.find((l) => l.method === 'imopenlines.bot.session.transfer');
@@ -280,4 +285,15 @@ test('si el bot deriva en el mismo turno de la última interacción, no entrega 
   await escribe(c, 'Quiero hablar con una persona');
   assert.equal(cualquierTraspaso().length, 1, 'una sola entrega: la de la derivación');
   assert.equal(dueno(c), PUNTO_DE_ENTRADA, 'la negociación se queda con la coordinadora');
+});
+
+test('sin CTWA_ETAPA_RETENIDA la etapa no se toca', async () => {
+  preparar();
+  config.ctwaEtapaRetenida = '';
+  const c = await chatNuevo();
+  await escribe(c);
+  assert.equal(dueno(c), PUNTO_DE_ENTRADA);
+  assert.equal(deals.get(c.dealId).STAGE_ID, 'C73:PREPARATION', 'sigue donde la dejó el robot');
+  const mover = llamadas.find((l) => l.method === 'crm.deal.update');
+  assert.equal('STAGE_ID' in mover!.params.fields, false);
 });
