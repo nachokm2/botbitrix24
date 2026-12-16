@@ -176,6 +176,8 @@ test('la negociación queda a nombre del punto de entrada y el bot atiende, habl
   assert.equal(cualquierTraspaso().length, 0, 'el chat sigue con el bot');
   assert.ok(llamadas.some((l) => l.method === 'crm.timeline.comment.add'), 'queda la nota en la negociación');
   assert.ok(auditorias.some((a) => a.type === 'ctwa_retenida'));
+  const mover = llamadas.find((l) => l.method === 'crm.deal.update');
+  assert.equal(mover?.params.params?.REGISTER_SONET_EVENT, 'N', 'moverla a la coordinadora no avisa a nadie');
 });
 
 test('el mensaje que abre el chat no cuenta: a la tercera interacción siguiente la negociación y el chat pasan al asesor', async () => {
@@ -192,6 +194,8 @@ test('el mensaje que abre el chat no cuenta: a la tercera interacción siguiente
 
   await escribe(c, '¿Tiene cuotas?'); // 3: ahora sí
   assert.equal(dueno(c), BASTHIAN, 'la negociación vuelve al asesor que le puso Bitrix');
+  const devolver = llamadas.filter((l) => l.method === 'crm.deal.update').at(-1);
+  assert.equal(devolver?.params.params, undefined, 'al asesor sí se le avisa: es una asignación de verdad');
   const traspaso = llamadas.find((l) => l.method === 'imopenlines.bot.session.transfer');
   assert.equal(traspaso?.params.USER_ID, BASTHIAN, 'el chat se le entrega a él');
   assert.equal(identidades.length, 4, 'el bot respondió las cuatro veces, también la tercera interacción');

@@ -123,7 +123,8 @@ export async function iniciarRetencion(p: {
   // El asesor previsto se anota ANTES de mover la negociación: el bot nunca debe verla a nombre del punto de entrada sin saberlo.
   await marcarAsesorPrevisto(neg.id, actual);
   try {
-    await callCrm('crm.deal.update', { id: neg.id, fields: { ASSIGNED_BY_ID: config.derivarATodo } }, auth);
+    // Sin evento en el flujo de actividad: dejar la negociación a nombre del punto de entrada no es una novedad para nadie.
+    await callCrm('crm.deal.update', { id: neg.id, fields: { ASSIGNED_BY_ID: config.derivarATodo }, params: { REGISTER_SONET_EVENT: 'N' } }, auth);
   } catch (e) {
     await olvidarAsesorPrevisto(neg.id);
     log.warn('retención clic a WhatsApp: no se pudo dejar la negociación a nombre del punto de entrada; el chat sigue su camino', { err: String(e), dealId: neg.id });
