@@ -5,7 +5,7 @@ import { getState, setAuth } from '../store';
 import { config } from '../config';
 import { log } from '../log';
 import { runAgentTurn } from '../ai/agentLoop';
-import { procesarScoring } from '../ai/scoring';
+import { procesarScoring, evaluarAlTraspaso } from '../ai/scoring';
 import { getHistory } from '../ai/memory';
 import { getSession, saveSession, sesionOpenLines, traspasoVigente, marcarTraspaso, markHumanTakeover } from '../session';
 import { once, getJson, setJson } from '../store/kv';
@@ -729,6 +729,9 @@ async function handle(req: Request) {
       if (marca.traspasoPorSesion) await marcarTraspaso(dialogId, sesion, 'ctwa_interacciones');
       void cancelarSeguimiento(dialogId);
       if (crmEntities?.deal) void vigilarDerivacion(crmEntities.deal, dialogId);
+      // El asesor recibe la ficha al día: el resumen de la negociación incluye este último turno, y se deja el resumen
+      // largo para el asesor (que solo salía cuando el bot derivaba). En segundo plano: el traspaso ya está hecho.
+      if (crmEntities) void evaluarAlTraspaso({ dialogId, crmEntities, auth }).catch((e) => log.warn('ficha al traspaso falló', { err: String(e), dialogId }));
     }
   }
   // Si el bot le acaba de prometer que no le escribe más, se cumple: queda la baja y no sale ningún

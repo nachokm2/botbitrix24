@@ -389,3 +389,42 @@ export async function procesarScoring(ctx: ScoringCtx): Promise<void> {
     sentimiento: evalData.sentimiento,
   });
 }
+
+/**
+ * Al traspaso de un chat de clic a WhatsApp (core/retencionCtwa.ts): deja la ficha al día para el asesor que lo recibe.
+ *
+ * El turno en que el chat pasa al asesor no se evalúa con procesarScoring (el chat ya no es del bot: no hay etapa que
+ * mover ni nadie a quien escalar), y así el «Resumen» de la negociación llegaba con un turno de atraso y el resumen
+ * largo para el asesor (briefing) no se generaba nunca, porque solo sale en las derivaciones del bot. Acá se hace solo
+ * lo que sirve a quien recibe el caso: puntaje, intención y resumen de la negociación con la conversación completa, y
+ * el resumen largo (una sola vez por conversación). Nunca mueve la etapa ni escala ni llama.
+ */
+export async function evaluarAlTraspaso(ctx: Pick<ScoringCtx, 'dialogId' | 'crmEntities' | 'auth'>): Promise<void> {
+  const { dialogId, crmEntities, auth } = ctx;
+  const evalData = await evaluarLead(await getHistory(dialogId));
+  const sess = await getSession(dialogId);
+
+  if (evalData) {
+    const cambio = sess.lastScore === undefined || Math.abs(sess.lastScore - evalData.score) >= 10;
+    await guardarEvaluacionCrm(crmEntities, evalData, auth, { writeNote: cambio });
+    sess.lastScore = evalData.score;
+    sess.intencion = evalData.intencion;
+    sess.sentimiento = evalData.sentimiento;
+    inc('scored');
+    if (cambio) {
+      await audit({
+        type: 'lead_score',
+        dialogId,
+        crmEntity: crmEntities.deal ? `deal#${crmEntities.deal}` : undefined,
+        detail: { score: evalData.score, intencion: evalData.intencion, sentimiento: evalData.sentimiento, alTraspaso: true },
+      });
+    }
+  }
+
+  const ent = primaryEntity(crmEntities);
+  const hacerBriefing = !!ent && !sess.briefingDone;
+  if (hacerBriefing) sess.briefingDone = true;
+  await saveSession(dialogId, sess);
+  if (hacerBriefing && ent) await generarBriefing(dialogId, ent, auth);
+  log.info('ficha al día al traspaso', { dialogId, score: evalData?.score ?? null, briefing: hacerBriefing });
+}

@@ -66,7 +66,7 @@ mock.module('../src/ai/agentLoop.ts', {
     },
   },
 });
-mock.module('../src/ai/scoring.ts', { namedExports: { procesarScoring: async () => {} } });
+mock.module('../src/ai/scoring.ts', { namedExports: { procesarScoring: async () => {}, evaluarAlTraspaso: async () => {} } });
 
 const { botMessageHandler } = await import('../src/routes/botEvents');
 const { marcarTraspaso } = await import('../src/session');

@@ -67,7 +67,11 @@ mock.module('../src/ai/agentLoop.ts', {
     },
   },
 });
-mock.module('../src/ai/scoring.ts', { namedExports: { procesarScoring: async () => {} } });
+/** Los chats cuya ficha se dejó al día al traspaso (ai/scoring.ts: evaluarAlTraspaso). */
+const fichasAlTraspaso: string[] = [];
+mock.module('../src/ai/scoring.ts', {
+  namedExports: { procesarScoring: async () => {}, evaluarAlTraspaso: async (c: any) => void fichasAlTraspaso.push(c.dialogId) },
+});
 
 const { botMessageHandler } = await import('../src/routes/botEvents');
 const { config } = await import('../src/config');
@@ -158,6 +162,7 @@ function preparar(opciones: { interacciones?: number } = {}) {
   fallaActualizar = false;
   llamadas.length = 0;
   auditorias.length = 0;
+  fichasAlTraspaso.length = 0;
 }
 
 test('con la retención apagada, un chat de clic a WhatsApp va al asesor desde el primer mensaje, como siempre', async () => {
@@ -198,8 +203,10 @@ test('el mensaje que abre el chat no cuenta: a la tercera interacción siguiente
   assert.equal(dueno(c), RESP_AUTOMATICO, 'con dos interacciones sigue retenida');
   assert.equal(cualquierTraspaso().length, 0, 'y el chat sigue con el bot');
   assert.equal((await estadoDeRetencion(c.dialogId, c.sesion))?.liberada, undefined);
+  assert.deepEqual(fichasAlTraspaso, [], 'mientras la retiene el bot no hay ficha «al traspaso»');
 
   await escribe(c, '¿Tiene cuotas?'); // 3: ahora sí
+  assert.deepEqual(fichasAlTraspaso, [c.dialogId], 'al traspaso se deja la ficha al día, una sola vez');
   assert.equal(dueno(c), BASTHIAN, 'la negociación vuelve al asesor que le puso Bitrix');
   assert.equal(deals.get(c.dealId).STAGE_ID, 'C73:UC_KY8NN7', 'y sigue en «Contactando»');
   const devolver = llamadas.filter((l) => l.method === 'crm.deal.update').at(-1);
@@ -217,6 +224,7 @@ test('el mensaje que abre el chat no cuenta: a la tercera interacción siguiente
   const r = await escribe(c, 'Gracias');
   assert.equal(r.bot, false);
   assert.equal(turnos, antes);
+  assert.equal(fichasAlTraspaso.length, 1);
 });
 
 test('con CTWA_INTERACCIONES_ANTES_DE_ASESOR=1, se libera a la primera interacción', async () => {
@@ -236,6 +244,7 @@ test('una negociación vieja no se retiene: ya la trabaja alguien y el chat va a
   assert.equal(dueno(c), GABRIELA, 'la negociación no se mueve');
   assert.equal(llamadas.find((l) => l.method === 'imopenlines.bot.session.transfer')?.params.USER_ID, GABRIELA, 'el chat va a su dueño');
   assert.ok(auditorias.some((a) => a.type === 'ctwa_no_retenida' && a.detail.motivo === 'negociacion_antigua'));
+  assert.deepEqual(fichasAlTraspaso, [], 'lo que no se retuvo no pasa por el traspaso de las 3 interacciones');
 });
 
 test('un chat que no vino de un anuncio no se retiene', async () => {
