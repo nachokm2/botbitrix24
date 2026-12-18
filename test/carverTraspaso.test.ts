@@ -869,13 +869,12 @@ test('sin negociación en Carver: si la menciona, va por turno y se crea una a n
     const atendieron: number[] = [];
     for (const contacto of [7101, 7102, 7103]) {
       const r = await entregar({ ...DE_OTRA_MARCA, ficha: `LEAD|0|COMPANY|0|CONTACT|${contacto}|DEAL|3000`, escribe: true });
-      const [nueva, nota] = r.escrituras;
-      assert.deepEqual(r.escrituras.map((c: any) => c.method), ['crm.deal.add', 'crm.timeline.comment.add'], 'la de la otra marca no se toca');
+      const [nueva] = r.escrituras;
+      assert.deepEqual(r.escrituras.map((c: any) => c.method), ['crm.deal.add'], 'sin notas, y la de la otra marca no se toca');
       assert.deepEqual(
         [nueva.params.fields.STAGE_ID, nueva.params.fields.CATEGORY_ID, nueva.params.fields.CONTACT_ID, nueva.params.fields.ASSIGNED_BY_ID, nueva.params.fields.SOURCE_ID],
         ['C73:PREPARATION', 73, contacto, r.asesor, '31|ANK_CHATS_APP24_CA_WHATS_APP'],
       );
-      assert.match(nota.params.fields.COMMENT, /#3000/);
       assert.deepEqual([r.detalle.porTurno, r.detalle.negociacionCreada, r.detalle.motivoCola], [true, 9900, null]);
       assert.ok(llamadas.findIndex((c) => c.method === 'imopenlines.bot.session.transfer') < llamadas.indexOf(nueva), 'primero el chat, después la negociación');
       atendieron.push(r.asesor);
@@ -916,7 +915,7 @@ test('una sola negociación por persona; si Bitrix no la creó, el siguiente int
 test('asesor que ya no está activo: el chat va por turno y solo se reasigna la negociación abierta', async () => {
   await conEntrega(async (entregar) => {
     const abierta = await entregar({ deals: [deal(9001, ANTIGUA, 'N')], inactivos: [ANTIGUA], escribe: true });
-    assert.deepEqual(abierta.escrituras.map((c: any) => c.method), ['crm.deal.update', 'crm.timeline.comment.add']);
+    assert.deepEqual(abierta.escrituras.map((c: any) => c.method), ['crm.deal.update']);
     assert.deepEqual(abierta.escrituras[0].params, { id: 9001, fields: { ASSIGNED_BY_ID: abierta.asesor } }, 'ni la etapa ni nada más');
     assert.deepEqual([abierta.detalle.reasignada, abierta.detalle.responsableAnterior], [true, ANTIGUA]);
 

@@ -115,7 +115,7 @@ export type Entrega = {
   /** Le tocó por turno: no había un asesor a quien volver. */
   porTurno?: boolean;
   /** Lo que hay que hacer en el CRM una vez que el asesor recibió el chat. Sin acción, no se escribe nada. */
-  accion?: { tipo: 'crear'; contacto: number; otra: number | null } | { tipo: 'reasignar'; anterior: number };
+  accion?: { tipo: 'crear'; contacto: number } | { tipo: 'reasignar'; anterior: number };
 };
 
 /** Lo que se sabe de quien escribe: su teléfono, lo que dijo y el origen con que Bitrix marca los chats de esa línea. */
@@ -235,7 +235,7 @@ export async function asesorParaEntregar(
         busqueda.contacto > 0 &&
         config.entregaPalabrasNueva.some((p) => texto.includes(p));
       const crear = () =>
-        porTurno({ negociacion: null, abierta: null, accion: { tipo: 'crear', contacto: busqueda.contacto, otra: entidades.deal ?? null } }, 'sin_negociacion');
+        porTurno({ negociacion: null, abierta: null, accion: { tipo: 'crear', contacto: busqueda.contacto } }, 'sin_negociacion');
       // Sin negociación de esta marca manda, como siempre, el responsable del lead o del contacto.
       const ficha = entidades.deal
         ? null
@@ -276,8 +276,7 @@ export async function asesorParaEntregar(
 /** Hace en el CRM lo que pide la entrega, cuando el asesor YA recibió el chat. Devuelve lo que quedó, para la auditoría. */
 export async function aplicarAccion(e: Entrega, origen: string | null, auth: Auth): Promise<Record<string, unknown>> {
   if (e.accion?.tipo === 'crear') {
-    const { contacto, otra } = e.accion;
-    return { negociacionCreada: await crearNegociacionPorTurno({ contacto, asesor: e.asesor, otra, origen }, auth) };
+    return { negociacionCreada: await crearNegociacionPorTurno({ contacto: e.accion.contacto, asesor: e.asesor, origen }, auth) };
   }
   if (e.accion?.tipo === 'reasignar' && e.negociacion) {
     const { anterior } = e.accion;

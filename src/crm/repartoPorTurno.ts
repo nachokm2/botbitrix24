@@ -35,18 +35,16 @@ export async function siguienteAsesor(puedeRecibir: (id: number) => Promise<bool
   return 0;
 }
 
-const comentar = (dealId: number, COMMENT: string, auth: Auth) =>
-  callCrm('crm.timeline.comment.add', { fields: { ENTITY_ID: dealId, ENTITY_TYPE: 'deal', COMMENT } }, auth).catch((e) =>
-    log.warn('reparto por turno: no se pudo dejar la nota', { err: String(e), dealId }),
-  );
-
 /**
  * Crea la negociación de Carver de una persona que no tiene ninguna, a nombre del asesor que recibió el chat. Igual a las que
- * crea Bitrix con un WhatsApp nuevo. La negociación que tenga en otro embudo no se toca: solo se menciona en una nota.
+ * crea Bitrix con un WhatsApp nuevo. La negociación que tenga en otro embudo no se toca.
+ *
+ * No deja notas en la ficha, por pedido del usuario (18-12-2026): lo que hizo queda en la auditoría.
+ *
  * Devuelve el id, o null si no se creó (ya tenía una, se está creando, o Bitrix falló).
  */
 export async function crearNegociacionPorTurno(
-  p: { contacto: number; asesor: number; otra: number | null; origen: string | null },
+  p: { contacto: number; asesor: number; origen: string | null },
   auth: Auth,
 ): Promise<number | null> {
   const clave = `entrega:nueva:${p.contacto}`;
@@ -67,12 +65,6 @@ export async function crearNegociacionPorTurno(
     };
     const id = Number(await callCrm<string | number>('crm.deal.add', { fields }, auth)) || 0;
     if (!id) throw new Error('crm.deal.add no devolvió el id');
-    await comentar(
-      id,
-      'Escribió al WhatsApp de Carver y no tenía negociación en Carver. El asistente creó esta y la asignó por turno.' +
-        (p.otra ? ` También tiene la negociación #${p.otra} en otro embudo, que no se modificó.` : ''),
-      auth,
-    );
     return id;
   } catch (e) {
     await kvDel(clave); // no quedó creada: el próximo intento puede crearla
@@ -87,7 +79,6 @@ export async function reasignarDeInactivo(p: { dealId: number; anterior: number;
     const d = await callCrm<any>('crm.deal.get', { id: p.dealId }, auth);
     if (d?.CLOSED === 'Y' || Number(d?.ASSIGNED_BY_ID ?? 0) !== p.anterior) return false; // alguien la movió mientras tanto
     await callCrm('crm.deal.update', { id: p.dealId, fields: { ASSIGNED_BY_ID: p.asesor } }, auth);
-    await comentar(p.dealId, `La persona volvió a escribir por WhatsApp y el responsable (usuario ${p.anterior}) ya no está activo. El asistente la asignó por turno al usuario ${p.asesor}.`, auth);
     return true;
   } catch (e) {
     log.warn('reparto por turno: no se pudo reasignar la negociación', { err: String(e), dealId: p.dealId });

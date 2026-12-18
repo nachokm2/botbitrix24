@@ -143,7 +143,7 @@ test('por turno: simular no escribe ni gasta turnos; al ejecutar reasigna solo s
 
   const r = await correr(pendiente(), true);
   assert.deepEqual([r.pasar[0].asesor, r.pasar[0].ok], [ASESORA, true]);
-  assert.deepEqual(escrituras(), ['crm.deal.update', 'crm.timeline.comment.add']);
+  assert.deepEqual(escrituras(), ['crm.deal.update']);
   assert.equal(auditorias[0].detail.reasignada, true);
 
   noMueve = true;
