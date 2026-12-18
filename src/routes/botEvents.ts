@@ -8,7 +8,7 @@ import { runAgentTurn } from '../ai/agentLoop';
 import { procesarScoring, evaluarAlTraspaso } from '../ai/scoring';
 import { getHistory } from '../ai/memory';
 import { getSession, saveSession, sesionOpenLines, traspasoVigente, marcarTraspaso, markHumanTakeover } from '../session';
-import { once, getJson, setJson } from '../store/kv';
+import { once, getJson, setJson, kvDel } from '../store/kv';
 import { esIlegible } from '../core/ilegible';
 import { inc } from '../obs/metrics';
 import { audit } from '../obs/audit';
@@ -50,7 +50,7 @@ import { esperarComoHumano } from '../core/ritmoHumano';
 import { anotarEntrante, fueAbsorbido, esperarFinDeRafaga, tomarRafaga } from '../core/rafaga';
 import { esEnvioNuestroPorChatApp, esRespuestaAutomaticaDeNegocio, adjuntosSonDeLaPlantilla } from '../core/ecos';
 import { asignarAsesorPorTurno } from '../crm/asignacionAsesores';
-import { asesorDelChat, entregarSesion } from '../crm/entregaChat';
+import { asesorParaEntregar, detalleDeEntrega, entregaAlAsesorAnteriorActiva, entregarSesion, type Entrega } from '../crm/entregaChat';
 import { asesorSinBotACargo } from '../crm/asesorSinBot';
 import { createSemaphore } from '../util/concurrency';
 import { withKeyedLock } from '../util/distlock';
@@ -221,17 +221,25 @@ async function handle(req: Request) {
       // persona que los repartía a mano (03-12-2026, con el bot de Carver apagado).
       let entregada = false;
       let destino: 'persona' | 'cola' | null = null;
-      if (chatId && (await once(`entrega:linea:${dialogId}:${sesion ?? '-'}`, 24 * 3600))) {
+      let entrega: Entrega | null = null;
+      const claveEntrega = `entrega:linea:${dialogId}:${sesion ?? '-'}`;
+      if (chatId && (await once(claveEntrega, 24 * 3600))) {
         try {
-          const asesor = await asesorDelChat(await resolveAllEntities(params, chatId, auth), auth);
-          destino = await entregarSesion(chatId, asesor, auth);
+          entrega = await asesorParaEntregar(await resolveAllEntities(params, chatId, auth), auth);
+          destino = await entregarSesion(chatId, entrega.asesor, auth);
           entregada = true;
         } catch (e) {
-          // "Operator is not a bot": la sesión ya la tiene una persona.
+          // "Operator is not a bot": la sesión ya la tiene una persona. Con cualquier otro error (Bitrix caído) nadie
+          // recibió el chat: se suelta la marca para que el mensaje siguiente lo vuelva a intentar.
+          if (!/not a bot/i.test(String(e))) await kvDel(claveEntrega);
           log.warn('no se pudo entregar un chat de una línea no permitida', { err: String(e), dialogId, chatId });
         }
       }
-      void audit({ type: 'bot_en_silencio', dialogId, detail: { motivo: 'linea_no_permitida', chatId, linea: linea ?? null, entregada, destino } });
+      void audit({
+        type: 'bot_en_silencio',
+        dialogId,
+        detail: { motivo: 'linea_no_permitida', chatId, linea: linea ?? null, entregada, destino, ...detalleDeEntrega(entrega, destino) },
+      });
       return log.info('botMessage: línea fuera de la lista permitida; bot en silencio', { dialogId, chatId, linea, entregada, destino });
     }
   }
@@ -364,19 +372,23 @@ async function handle(req: Request) {
   if (asesoresDisponibles() && !internacional) {
     // No basta con callar: el canal está configurado con "No transferir", así que si el bot recibe
     // la conversación y no hace nada, NADIE la recibe después y la persona queda esperando para
-    // siempre. Se entrega a la cola en el acto, que es lo que haría el canal si el bot no existiera.
+    // siempre. Se entrega en el acto: al asesor de la negociación, con la misma regla de las líneas que el bot no
+    // atiende, o a la cola, que es lo que haría el canal si el bot no existiera.
     let entregada = false;
+    let destino: 'persona' | 'cola' | null = null;
+    let entrega: Entrega | null = null;
     try {
-      await callBitrix('imopenlines.bot.session.operator', { CHAT_ID: chatId }, auth);
+      if (entregaAlAsesorAnteriorActiva()) entrega = await asesorParaEntregar(await resolveAllEntities(params, chatId, auth), auth);
+      destino = await entregarSesion(chatId, entrega?.asesor ?? 0, auth);
       entregada = true;
       if (marca.traspasoPorSesion) await marcarTraspaso(dialogId, sesion, 'horario_asesores');
       void cancelarSeguimiento(dialogId);
     } catch (e) {
-      log.warn('no se pudo entregar la sesión a la cola en horario de asesores', { err: String(e), dialogId, chatId });
+      log.warn('no se pudo entregar la sesión en horario de asesores', { err: String(e), dialogId, chatId });
     }
     inc('bot_en_silencio_horario');
-    void audit({ type: 'bot_en_silencio', dialogId, detail: { motivo: 'horario_asesores', detalle: motivoHorario(), entregada } });
-    return log.info('botMessage: hay asesores atendiendo; sesión entregada a la cola', { dialogId, motivo: motivoHorario(), entregada });
+    void audit({ type: 'bot_en_silencio', dialogId, detail: { motivo: 'horario_asesores', detalle: motivoHorario(), entregada, destino, ...detalleDeEntrega(entrega, destino) } });
+    return log.info('botMessage: hay asesores atendiendo; sesión entregada', { dialogId, motivo: motivoHorario(), entregada, destino });
   }
 
   if (sessChanged) await saveSession(dialogId, sess);

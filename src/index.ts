@@ -30,6 +30,7 @@ import { iniciarSeguimientoPlantillasInternacional } from './crm/seguimientoPlan
 import { iniciarBarridoSeguimientos } from './ai/seguimiento';
 import { iniciarRetomaDeChats, retomarChatManual } from './ai/retomarChat';
 import { repartirChatsManual } from './crm/repartoChats';
+import { entregarPendientesManual } from './crm/entregaPendientes';
 import { snapshot } from './obs/metrics';
 import { kvKind, redisHealth } from './store/kv';
 import { requireDashboardToken, requireAdminToken, requireAllowedOrigin } from './routes/guard';
@@ -224,6 +225,7 @@ app.get('/setup/bind-panel', manejarAsync(bindPanelManual)); // pestaña "Config
 app.get('/setup/limpiar-placements', manejarAsync(limpiarPlacementsManual)); // quita paneles con token viejo del menú
 app.get('/setup/retomar-chat', manejarAsync(retomarChatManual)); // prueba UN chat traspasado: retomarlo o avisar (ver ai/retomarChat.ts)
 app.get('/setup/repartir-chats', manejarAsync(repartirChatsManual)); // pasa los chats de la coordinadora al asesor de cada negociación; simula por defecto, ?ejecutar=1 traspasa
+app.get('/setup/entregar-pendientes', manejarAsync(entregarPendientesManual)); // chats que la coordinadora no ha abierto → asesor de la negociación; simula por defecto, ?ejecutar=1 traspasa
 app.get('/setup/sync-calls', manejarAsync(syncCallsManual));
 
 // Campaña de voz saliente. Panel y datos con DASHBOARD_TOKEN (embebible en Bitrix); acciones

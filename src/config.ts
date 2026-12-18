@@ -417,6 +417,19 @@ export const config = {
   // Personas del equipo que no están en esos departamentos. El punto de entrada (BITRIX_DERIVAR_A)
   // siempre cuenta como del equipo.
   equipoUsuarios: listaNumeros(process.env.BITRIX_EQUIPO_USUARIOS, []),
+  // CHATS QUE EL BOT NO ATIENDE: si el chat no trae negociación, se busca la del contacto y se le entrega a su asesor aunque
+  // ya esté cerrada (crm/entregaChat.ts, asesorParaEntregar). Sin esto, quien volvía a escribir con la negociación cerrada
+  // caía en la cola, y la coordinadora lo reasignaba a mano (16-12-2026).
+  // Interruptor: ENTREGA_ASESOR_ANTERIOR=false vuelve al comportamiento anterior. Sin ENTREGA_ASESORES tampoco rige.
+  entregaAsesorAnterior: (process.env.ENTREGA_ASESOR_ANTERIOR ?? 'true').trim().toLowerCase() !== 'false',
+  // Quiénes reciben el chat de una negociación CERRADA. Es una lista y no el equipo: de los departamentos de Carver pasan
+  // también usuarios activos que no venden. Las abiertas siguen la regla del equipo, porque hay responsables fuera de la
+  // lista con cartera viva (los del embudo de estudiantes, por ejemplo) y sus chats no deben ir a la cola.
+  entregaAsesores: listaNumeros(process.env.ENTREGA_ASESORES, []),
+  // Personas del equipo que no reciben chats por esta vía, ni con la negociación abierta ni con la cerrada.
+  entregaExcluidos: listaNumeros(process.env.ENTREGA_EXCLUIDOS, []),
+  // Días desde que se creó la negociación cerrada a partir de los cuales ya no se vuelve a su asesor. 0 = sin límite.
+  entregaMaxDias: Math.max(0, Number(process.env.ENTREGA_MAX_DIAS ?? 0) || 0),
   // CONTACTO DE CADA ASESOR que la coordinación entregó para dárselo a los clientes: WhatsApp, correo
   // institucional y formulario de postulación, por id de usuario de Bitrix (ver crm/contactoAsesores.ts).
   // Es una variable y no un archivo porque el repositorio es público y los números son personales.

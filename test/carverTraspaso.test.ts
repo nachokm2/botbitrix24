@@ -30,9 +30,21 @@ let negociacion: any = {};
 let negociacionesListadas: any[] = [];
 /** Lo que devuelve crm.lead.get: un lead recién creado queda a nombre del bot. */
 let prospecto: any = {};
+/** Negociaciones del CRM para las pruebas que dependen del filtro de crm.deal.list; null = usa negociacionesListadas. */
+let dealsDelCrm: any[] | null = null;
+/** Método de Bitrix que falla, con su error; null = ninguno. */
+let falla: { metodo: string; error: string } | null = null;
 const crm = async (method: string, params: any, auth?: any) => {
   llamadas.push({ method, params, auth });
-  if (method === 'user.get') return usuarioDelPortal;
+  if (falla?.metodo === method) throw new Error(`Bitrix ${method}: ${falla.error}`);
+  if (method === 'crm.deal.list' && dealsDelCrm) {
+    const f = params.filter;
+    return dealsDelCrm
+      .filter((d) => (!f.LEAD_ID || Number(d.LEAD_ID) === f.LEAD_ID) && (!f.CONTACT_ID || Number(d.CONTACT_ID) === f.CONTACT_ID))
+      .filter((d) => f.CATEGORY_ID.includes(Number(d.CATEGORY_ID)) && (!f.CLOSED || d.CLOSED === f.CLOSED))
+      .sort((a, b) => Number(b.ID) - Number(a.ID));
+  }
+  if (method === 'user.get') return dealsDelCrm && ['767389', '800185'].includes(String(params.ID)) ? [] : usuarioDelPortal; // quien escribe y el bot
   if (method === 'im.dialog.users.list') return participantes;
   if (method === 'im.dialog.get') return { entity_id: dialogEntityId };
   if (method === 'crm.deal.get') return negociacion;
@@ -655,4 +667,161 @@ test('con el bot apagado en la línea, un número de India entra al modo interna
   dialogEntityId = '';
   _limpiarCacheListaBlanca();
   _limpiarCacheOperadores();
+});
+
+// ── Vuelve a escribir alguien con la negociación cerrada (16-12-2026) ─────────────────────────────
+// Bitrix crea un prospecto nuevo, a nombre del bot o de la coordinadora, y el chat no trae negociación. Se iba a la cola
+// (31 chats en tres días) y la coordinadora los reasignaba a mano. Va al asesor de la negociación del contacto.
+const GABRIELA = 233459;
+const VALEZKA = 536133;
+const FUERA_DE_LISTA = 380753;
+const EXCLUIDA = 862345;
+const HACE_DIAS = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+let chatsDePrueba = 0;
+
+async function conEntrega(fn: (entregar: (o?: any) => Promise<any>) => Promise<void>, ajustes: Record<string, unknown> = {}) {
+  const { config } = await import('../src/config');
+  const { _limpiarCacheListaBlanca } = await import('../src/core/listaBlanca');
+  const { _limpiarCacheOperadores } = await import('../src/crm/operadorEnChat');
+  const { _vaciarCacheUsuarios } = await import('../src/crm/directory');
+  const nuevos: Record<string, unknown> = {
+    openlinesLineasPermitidas: ['ninguna'],
+    derivarATodo: 62741,
+    embudosPropios: [73, 107],
+    entregaAsesorAnterior: true,
+    entregaAsesores: [GABRIELA, VALEZKA],
+    entregaExcluidos: [EXCLUIDA],
+    entregaMaxDias: 0,
+    ...ajustes,
+  };
+  const antes = Object.fromEntries(Object.keys(nuevos).map((k) => [k, (config as any)[k]]));
+  Object.assign(config, nuevos);
+  dialogEntityId = 'ank_chats_app24_ca_whats_app|31|57300000000|805049';
+
+  const entregar = async (o: any = {}) => {
+    const n = o.chat ?? ++chatsDePrueba;
+    dealsDelCrm = o.deals ?? [];
+    negociacion = o.vinculada ?? {};
+    prospecto = { ASSIGNED_BY_ID: '800185', ...o.prospecto };
+    falla = o.falla ?? null;
+    usuarioDelPortal = [{ NAME: 'Asesora', LAST_NAME: 'Prueba', ACTIVE: o.activo ?? true, UF_DEPARTMENT: [511] }];
+    _limpiarCacheListaBlanca();
+    _limpiarCacheOperadores();
+    _vaciarCacheUsuarios();
+    llamadas.length = 0;
+    auditorias.length = 0;
+    const ev: any = eventoDe(80_000 + ++chatsDePrueba, `21${n}`, '767389', `chat-vuelve-${n}`);
+    ev.body.data.PARAMS.CHAT_ENTITY_DATA_2 = o.ficha ?? 'LEAD|5001|COMPANY|0|CONTACT|7001|DEAL|0';
+    botMessageHandler(ev, res);
+    await esperar(() => auditorias.some((a) => a.type === 'bot_en_silencio'));
+    const detalle = auditorias.find((a) => a.type === 'bot_en_silencio')?.detail;
+    const escrituras = llamadas.filter((c) => /^(crm\..*\.(update|add|delete)|tasks\.|imbot\.message\.add|im\.notify)/.test(c.method)).map((c) => c.method);
+    assert.deepEqual(escrituras, [], 'solo se entrega el chat: ni la negociación, ni tareas, ni mensajes');
+    return {
+      asesor: llamadas.find((c) => c.method === 'imopenlines.bot.session.transfer')?.params.USER_ID ?? null,
+      cola: llamadas.some((c) => c.method === 'imopenlines.bot.session.operator'),
+      detalle,
+    };
+  };
+  try {
+    await fn(entregar);
+  } finally {
+    Object.assign(config, antes);
+    dealsDelCrm = null;
+    falla = null;
+    dialogEntityId = '';
+    negociacion = {};
+    prospecto = {};
+    usuarioDelPortal = [];
+    _limpiarCacheListaBlanca();
+    _limpiarCacheOperadores();
+    _vaciarCacheUsuarios();
+  }
+}
+const deal = (ID: number, ASSIGNED_BY_ID: number, CLOSED: 'Y' | 'N', mas: any = {}) => ({
+  ID: String(ID), ASSIGNED_BY_ID: String(ASSIGNED_BY_ID), CLOSED, CATEGORY_ID: '73', CONTACT_ID: '7001', LEAD_ID: '0', DATE_CREATE: HACE_DIAS(1), ...mas,
+});
+
+test('negociación cerrada: el chat va a su asesor, no a la cola, y queda auditado', async () => {
+  await conEntrega(async (entregar) => {
+    const r = await entregar({ deals: [deal(9001, GABRIELA, 'Y')] });
+    assert.equal(r.asesor, GABRIELA);
+    assert.equal(r.cola, false);
+    assert.equal(r.detalle.destino, 'persona');
+    assert.deepEqual(
+      [r.detalle.asesor, r.detalle.negociacion, r.detalle.negociacionAbierta, r.detalle.motivoCola],
+      [GABRIELA, 9001, false, null],
+    );
+    const sinContacto = await entregar({ deals: [deal(9001, GABRIELA, 'Y')], ficha: 'LEAD|5001|COMPANY|0|CONTACT|0|DEAL|0', prospecto: { CONTACT_ID: '7001' } });
+    assert.equal(sinContacto.asesor, GABRIELA, 'si el chat no trae el contacto, sale del prospecto');
+    const otraMarca = await entregar({ deals: [deal(9001, GABRIELA, 'Y')], vinculada: { CATEGORY_ID: '1', ASSIGNED_BY_ID: '9' }, ficha: 'LEAD|0|COMPANY|0|CONTACT|7001|DEAL|3000' });
+    assert.equal(otraMarca.asesor, GABRIELA, 'vinculado a una negociación de otra marca: se busca la de Carver por el contacto');
+  });
+});
+
+test('la negociación abierta gana a una cerrada más reciente; entre cerradas, la más reciente', async () => {
+  await conEntrega(async (entregar) => {
+    const abierta = await entregar({ deals: [deal(9001, VALEZKA, 'N'), deal(9009, GABRIELA, 'Y')] });
+    assert.equal(abierta.asesor, VALEZKA);
+    assert.equal(abierta.detalle.negociacionAbierta, true);
+    assert.equal((await entregar({ deals: [deal(9001, VALEZKA, 'Y'), deal(9009, GABRIELA, 'Y')] })).asesor, GABRIELA);
+    const estudiante = await entregar({ deals: [deal(9001, FUERA_DE_LISTA, 'N', { CATEGORY_ID: '107' })] });
+    assert.equal(estudiante.asesor, FUERA_DE_LISTA, 'con la negociación abierta sigue la regla del equipo, no la lista');
+  });
+});
+
+test('sin un asesor que pueda recibirlo, el chat va a la cola y se sabe por qué', async () => {
+  await conEntrega(async (entregar) => {
+    const casos: Array<[string, any, string]> = [
+      ['responsable inactivo', { deals: [deal(9001, GABRIELA, 'Y')], activo: false }, 'responsable_no_valido'],
+      ['cerrada de alguien fuera de la lista', { deals: [deal(9001, FUERA_DE_LISTA, 'Y')] }, 'responsable_no_valido'],
+      ['excluida, aunque esté abierta', { deals: [deal(9001, EXCLUIDA, 'N')] }, 'responsable_no_valido'],
+      ['la coordinadora', { deals: [deal(9001, 62741, 'N')] }, 'responsable_no_valido'],
+      ['de otro embudo', { deals: [deal(9001, GABRIELA, 'Y', { CATEGORY_ID: '1' })] }, 'sin_negociacion'],
+      ['sin negociaciones', { deals: [] }, 'sin_negociacion'],
+      ['sin contacto', { deals: [deal(9001, GABRIELA, 'Y')], ficha: 'LEAD|5001|COMPANY|0|CONTACT|0|DEAL|0' }, 'sin_negociacion'],
+      ['Bitrix falla', { deals: [deal(9001, GABRIELA, 'Y')], falla: { metodo: 'crm.deal.list', error: 'OVERLOAD_LIMIT' } }, 'error_bitrix'],
+    ];
+    for (const [caso, o, motivo] of casos) {
+      const r = await entregar(o);
+      assert.deepEqual([r.asesor, r.cola, r.detalle.motivoCola], [null, true, motivo], caso);
+    }
+    const rechazo = await entregar({ deals: [deal(9001, GABRIELA, 'Y')], falla: { metodo: 'imopenlines.bot.session.transfer', error: 'OPERATOR_WRONG' } });
+    assert.deepEqual([rechazo.cola, rechazo.detalle.destino, rechazo.detalle.motivoCola], [true, 'cola', 'traspaso_rechazado']);
+  });
+});
+
+test('límite de antigüedad e interruptor', async () => {
+  const vieja = { deals: [deal(9001, GABRIELA, 'Y', { DATE_CREATE: HACE_DIAS(400) })] };
+  await conEntrega(async (entregar) => assert.equal((await entregar(vieja)).asesor, GABRIELA, 'sin límite, también la antigua'));
+  await conEntrega(async (entregar) => {
+    assert.equal((await entregar(vieja)).detalle.motivoCola, 'negociacion_antigua');
+    assert.equal((await entregar({ deals: [deal(9001, GABRIELA, 'Y')] })).asesor, GABRIELA);
+  }, { entregaMaxDias: 180 });
+  for (const apagado of [{ entregaAsesorAnterior: false }, { entregaAsesores: [] }]) {
+    await conEntrega(async (entregar) => {
+      assert.equal((await entregar({ deals: [deal(9001, GABRIELA, 'Y')] })).cola, true, 'apagado: la cerrada va a la cola, como antes');
+      assert.equal((await entregar({ deals: [deal(9001, GABRIELA, 'N')] })).asesor, GABRIELA, 'y la abierta a su asesor, como antes');
+    }, apagado);
+  }
+});
+
+test('si Bitrix no recibe el chat, el mensaje siguiente lo reintenta; si ya lo tiene una persona, no', async () => {
+  await conEntrega(async (entregar) => {
+    const caido = await entregar({ chat: 'caido', deals: [], falla: { metodo: 'imopenlines.bot.session.operator', error: 'HTTP 503' } });
+    assert.equal(caido.detalle.entregada, false);
+    const reintento = await entregar({ chat: 'caido', deals: [deal(9001, GABRIELA, 'Y')] });
+    assert.deepEqual([reintento.asesor, reintento.detalle.entregada], [GABRIELA, true]);
+    const tomado = { chat: 'tomado', deals: [] };
+    await entregar({ ...tomado, falla: { metodo: 'imopenlines.bot.session.operator', error: 'WRONG_CHAT Operator is not a bot' } });
+    assert.equal((await entregar(tomado)).cola, false, 'no insiste');
+  });
+});
+
+test('en horario de asesores rige la misma regla', async () => {
+  const horario = { openlinesLineasPermitidas: [], horarioAsesoresActivo: true, horarioAsesoresInicio: '00:00', horarioAsesoresFin: '24:00', horarioAsesoresDias: [0, 1, 2, 3, 4, 5, 6] };
+  await conEntrega(async (entregar) => {
+    const r = await entregar({ deals: [deal(9001, GABRIELA, 'Y')] });
+    assert.deepEqual([r.detalle.motivo, r.asesor, r.cola], ['horario_asesores', GABRIELA, false]);
+  }, horario);
 });

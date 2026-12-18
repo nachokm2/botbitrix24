@@ -98,10 +98,10 @@ export function ultimaAsignacion(mensajes: Array<{ id?: unknown; text?: unknown 
   return null;
 }
 
-type Mensaje = { id?: unknown; author_id?: unknown; text?: unknown };
+export type Mensaje = { id?: unknown; author_id?: unknown; text?: unknown; date?: unknown };
 
 /** Los últimos mensajes del chat (avisos del sistema incluidos). */
-async function mensajesDelChat(chatId: number, auth: Auth): Promise<Mensaje[]> {
+export async function mensajesDelChat(chatId: number, auth: Auth): Promise<Mensaje[]> {
   const r = await callBitrix<any>('im.dialog.messages.get', { DIALOG_ID: `chat${chatId}`, LIMIT: 50 }, auth).catch(() =>
     callCrm<any>('im.dialog.messages.get', { DIALOG_ID: `chat${chatId}`, LIMIT: 50 }, auth),
   );
@@ -109,7 +109,7 @@ async function mensajesDelChat(chatId: number, auth: Auth): Promise<Mensaje[]> {
 }
 
 /** Quién tiene la conversación: el que la atiende, o a quien se la asignaron aunque no la haya abierto. */
-async function quienLaTiene(chatId: number, owner: number, auth: Auth): Promise<number> {
+export async function quienLaTiene(chatId: number, owner: number, auth: Auth): Promise<number> {
   if (owner) return owner;
   return ultimaAsignacion(await mensajesDelChat(chatId, auth)) ?? 0;
 }
