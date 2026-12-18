@@ -68,8 +68,12 @@ export async function revisarPendiente(chatId: number, operador: number, auth: A
 
     const mensajes = await mensajesDelChat(chatId, auth);
     const aviso = ultimoAviso(mensajes);
-    if (!aviso || !['asignada', 'transferida'].includes(aviso.tipo) || aviso.usuario !== operador) {
-      return queda(`no está asignado a la coordinadora (último aviso: ${aviso ? `${aviso.tipo} ${aviso.usuario || ''}`.trim() : 'ninguno'})`);
+    // A veces Bitrix reenvía el chat a la cola y no deja aviso de a quién se lo asignó (10 de 31 entre el 15 y el
+    // 17-12-2026): sin nadie atendiendo, sigue en la cola de la coordinadora.
+    const enLaCola = aviso?.tipo === 'reenviada_por_el_bot' || aviso?.tipo === 'a_la_cola';
+    const asignadoAElla = (aviso?.tipo === 'asignada' || aviso?.tipo === 'transferida') && aviso.usuario === operador;
+    if (!aviso || (!enLaCola && !asignadoAElla)) {
+      return queda(`no está con la coordinadora ni en la cola (último aviso: ${aviso ? `${aviso.tipo} ${aviso.usuario || ''}`.trim() : 'ninguno'})`);
     }
     let ultimoDelCliente = 0;
     const delPortal = new Map<number, boolean>();

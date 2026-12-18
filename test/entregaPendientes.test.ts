@@ -68,6 +68,19 @@ test('simula por defecto; al ejecutar pasa el chat a su asesora sin tocar la neg
   assert.equal(auditorias[0].type, 'entrega_pendiente');
 });
 
+test('un chat reenviado a la cola sin aviso de asignación también se entrega', async () => {
+  const reenviado = [
+    { id: 18, author_id: 0, text: 'Consulta asignada a [USER=800185 REPLACE]Bot[/USER]' },
+    { id: 19, author_id: 0, text: 'El bot reenvió la conversación a un agente' },
+  ];
+  const r = await correr({ owner: 0, mensajes: [escribe(10, CLIENTE), ...reenviado] }, true);
+  assert.deepEqual([r.pasar[0]?.asesor, r.pasar[0]?.ok], [ASESORA, true]);
+  const respondido = await correr({ owner: 0, mensajes: [escribe(10, CLIENTE), ...reenviado, escribe(22, 668179)] }, true);
+  assert.match(respondido.quedan[0].motivo, /ya escribió/);
+  const conElBot = await correr({ owner: 0, mensajes: [escribe(10, CLIENTE), reenviado[0]] }, true);
+  assert.match(conElBot.quedan[0].motivo, /ni en la cola/, 'asignado al bot y sin reenviar: no se toca');
+});
+
 test('pasadas las 24 h, le avisa al asesor que llame o use una plantilla', async () => {
   const r = await correr({ owner: 0, mensajes: [escribe(10, CLIENTE, 30), asignado()] }, true);
   assert.equal(r.pasar[0].avisado, true);
