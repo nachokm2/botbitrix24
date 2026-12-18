@@ -24,6 +24,7 @@ type Chat = { owner: number; mensajes: any[]; entity?: string; deals?: any[] };
 let chat: Chat;
 let falla = '';
 let noMueve = false;
+const INACTIVA = 168765;
 const llamadas: Array<{ method: string; params: any }> = [];
 async function crm(method: string, params: any) {
   llamadas.push({ method, params });
@@ -36,7 +37,8 @@ async function crm(method: string, params: any) {
   }
   if (method === 'crm.deal.list') return params.filter.CONTACT_ID ? (chat.deals ?? [{ ID: '9001', ASSIGNED_BY_ID: String(ASESORA), CLOSED: 'Y', CATEGORY_ID: '73' }]) : [];
   if (method === 'crm.lead.get') return { ASSIGNED_BY_ID: '800185' };
-  if (method === 'user.get') return Number(params.ID) === CLIENTE ? [] : [{ ID: params.ID, NAME: 'Persona', LAST_NAME: 'Equipo', ACTIVE: true, UF_DEPARTMENT: [511] }];
+  if (method === 'crm.deal.get') return chat.deals?.[0];
+  if (method === 'user.get') return Number(params.ID) === CLIENTE ? [] : [{ ID: params.ID, NAME: 'Persona', LAST_NAME: 'Equipo', ACTIVE: Number(params.ID) !== INACTIVA, UF_DEPARTMENT: [511] }];
   return {};
 }
 mock.module('../src/bitrix/client.ts', {
@@ -122,6 +124,33 @@ test('si Bitrix acepta el traspaso pero no lo hace, queda como fallo', async () 
   assert.equal(r.pasar[0].ok, false);
   assert.match(r.pasar[0].error ?? '', /quedó con 62741/);
   assert.equal(de('im.notify.personal.add').length, 0, 'no se avisa de un chat que no recibió');
+});
+
+test('por turno: simular no escribe ni gasta turnos; al ejecutar reasigna solo si el chat llegó', async () => {
+  const { config } = await import('../src/config');
+  const antes = { turno: config.entregaPorTurno, lista: config.entregaAsesores };
+  Object.assign(config, { entregaPorTurno: true, entregaAsesores: [ASESORA, 536133] });
+  const pendiente = (): Chat => ({ owner: 0, mensajes: [escribe(10, CLIENTE), asignado()], deals: [{ ID: '9001', ASSIGNED_BY_ID: String(INACTIVA), CLOSED: 'N', CATEGORY_ID: '73' }] });
+  const escrituras = () => llamadas.filter((c) => /^crm\..*\.(update|add)$/.test(c.method)).map((c) => c.method);
+
+  chat = pendiente();
+  llamadas.length = 0;
+  const simular = async () => (await entregarPendientes([1, 2, 3], COORDINADORA, false, auth)).pasar.map((p) => p.asesor);
+  const reparto = await simular();
+  assert.deepEqual(reparto, [ASESORA, 536133, ASESORA], 'muestra el reparto completo, no el mismo asesor tres veces');
+  assert.deepEqual(await simular(), reparto, 'y no gasta turnos');
+  assert.deepEqual(escrituras(), []);
+
+  const r = await correr(pendiente(), true);
+  assert.deepEqual([r.pasar[0].asesor, r.pasar[0].ok], [ASESORA, true]);
+  assert.deepEqual(escrituras(), ['crm.deal.update', 'crm.timeline.comment.add']);
+  assert.equal(auditorias[0].detail.reasignada, true);
+
+  noMueve = true;
+  await correr(pendiente(), true);
+  noMueve = false;
+  assert.deepEqual(escrituras(), [], 'si el chat no llegó, la negociación queda como estaba');
+  Object.assign(config, { entregaPorTurno: antes.turno, entregaAsesores: antes.lista });
 });
 
 test('ultimoAviso: manda el más nuevo y distingue asignada de recogida', () => {

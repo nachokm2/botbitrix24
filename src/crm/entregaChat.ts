@@ -6,6 +6,9 @@ import type { Derivacion } from './asignacionAsesores';
 import type { CrmEntities } from './entities';
 import { getUsuarios } from './directory';
 import { esAsesorValido } from './equipo';
+import { crearNegociacionPorTurno, reasignarDeInactivo, siguienteAsesor, type Simulacion } from './repartoPorTurno';
+import { esTelefonoInternacional } from '../core/internacional';
+import { conectorDelChat, remitenteDelChat } from '../core/listaBlanca';
 
 /**
  * A quién se le entrega el CHAT al derivar (0 = a la cola de la línea).
@@ -104,9 +107,22 @@ export async function asesorDelChat(entidades: CrmEntities, auth: Auth): Promise
 }
 
 /** A quién se le entrega un chat que el bot no atiende, y por qué. `asesor` 0 = a la cola, con su `motivo`. */
-export type Entrega = { asesor: number; negociacion: number | null; abierta: boolean | null; motivo: string | null };
+export type Entrega = {
+  asesor: number;
+  negociacion: number | null;
+  abierta: boolean | null;
+  motivo: string | null;
+  /** Le tocó por turno: no había un asesor a quien volver. */
+  porTurno?: boolean;
+  /** Lo que hay que hacer en el CRM una vez que el asesor recibió el chat. Sin acción, no se escribe nada. */
+  accion?: { tipo: 'crear'; contacto: number; otra: number | null } | { tipo: 'reasignar'; anterior: number };
+};
 
-type Negociacion = { id: number; asignado: number; abierta: boolean; creada: string; delChat: boolean };
+/** Lo que se sabe de quien escribe: su teléfono, lo que dijo y el origen con que Bitrix marca los chats de esa línea. */
+export type Persona = { telefono: string | null; texto: string; origen: string | null };
+
+type Negociacion = { id: number; asignado: number; abierta: boolean; creada: string; embudo: number; delChat: boolean };
+type Busqueda = { neg: Negociacion | null; contacto: number };
 
 /** ¿Rige la entrega al asesor anterior en esta línea? Solo en las de la marca (ENTREGA_LINEAS), y con la lista de asesores:
  *  sin ella no se sabe a quién se le puede volver. Si no se pudo leer la línea, no rige. */
@@ -123,17 +139,19 @@ export function entregaAlAsesorAnteriorActiva(linea: string | null | undefined):
 /**
  * La negociación de esta marca que decide a quién va el chat: la que trae el chat y, si no trae una, la abierta más nueva
  * de la persona (primero la que salió del lead) o, sin abiertas, la cerrada más nueva. Un chat vinculado a una negociación
- * de otra marca del portal se busca igual por el contacto.
+ * de otra marca del portal se busca igual por el contacto, y por los demás contactos con el mismo teléfono: hay personas
+ * con la ficha duplicada y la negociación en la otra.
  *
  * Aparte de negociacionPropia a propósito: esa la usan la retención de clic a WhatsApp y el reparto, que no deben ver
  * negociaciones cerradas del contacto.
  */
-async function negociacionParaEntregar(entidades: CrmEntities, auth: Auth): Promise<Negociacion | null> {
+async function negociacionParaEntregar(entidades: CrmEntities, telefono: string | null, auth: Auth): Promise<Busqueda> {
   const leer = (d: any, delChat = false): Negociacion => ({
     id: Number(d.ID ?? d.id ?? entidades.deal),
     asignado: Number(d.ASSIGNED_BY_ID ?? 0),
     abierta: d.CLOSED !== 'Y',
     creada: String(d.DATE_CREATE ?? ''),
+    embudo: Number(d.CATEGORY_ID ?? -1),
     delChat,
   });
   const buscar = async (filtro: Record<string, unknown>): Promise<Negociacion[]> => {
@@ -149,29 +167,46 @@ async function negociacionParaEntregar(entidades: CrmEntities, auth: Auth): Prom
     return (Array.isArray(r) ? r : []).map((d) => leer(d));
   };
 
-  let contacto = entidades.contact;
+  let contacto = entidades.contact ?? 0;
   if (entidades.deal) {
     const d = await callCrm<any>('crm.deal.get', { id: entidades.deal }, auth);
-    if (config.embudosPropios.includes(Number(d?.CATEGORY_ID ?? -1))) return leer(d, true);
-    contacto ||= Number(d?.CONTACT_ID ?? 0) || undefined;
+    if (config.embudosPropios.includes(Number(d?.CATEGORY_ID ?? -1))) return { neg: leer(d, true), contacto };
+    contacto ||= Number(d?.CONTACT_ID ?? 0);
   }
-  const delLead = entidades.lead ? await buscar({ LEAD_ID: entidades.lead }) : [];
-  const abierta = delLead.find((d) => d.abierta);
-  if (abierta) return abierta;
-  if (!contacto && entidades.lead) {
-    contacto = Number((await callCrm<any>('crm.lead.get', { id: entidades.lead }, auth))?.CONTACT_ID ?? 0) || undefined;
+  const halladas = entidades.lead ? await buscar({ LEAD_ID: entidades.lead }) : [];
+  const abierta = () => halladas.find((d) => d.abierta);
+  if (!abierta()) {
+    if (!contacto && entidades.lead) contacto = Number((await callCrm<any>('crm.lead.get', { id: entidades.lead }, auth))?.CONTACT_ID ?? 0);
+    if (contacto) halladas.push(...(await buscar({ CONTACT_ID: contacto })));
   }
-  const delContacto = contacto ? await buscar({ CONTACT_ID: contacto }) : [];
-  return delContacto.find((d) => d.abierta) ?? [...delLead, ...delContacto].sort((a, b) => b.id - a.id)[0] ?? null;
+  if (!abierta() && telefono) {
+    const r = await callCrm<any>('crm.duplicate.findbycomm', { type: 'PHONE', entity_type: 'CONTACT', values: [`+${telefono}`] }, auth);
+    const otros = (Array.isArray(r?.CONTACT) ? r.CONTACT : []).map(Number).filter((c: number) => c && c !== contacto);
+    contacto ||= otros[0] ?? 0;
+    if (otros.length) halladas.push(...(await buscar({ CONTACT_ID: otros })));
+  }
+  return { neg: abierta() ?? halladas.sort((a, b) => b.id - a.id)[0] ?? null, contacto };
 }
+
+/** Un prospecto de hace poco todavía lo puede convertir Bitrix, que crea la negociación solo: crear otra la duplicaría. */
+const PROSPECTO_RECIENTE_MS = 86_400_000;
 
 /**
  * A quién se le entrega un chat que el bot no atiende. Solo decide: no reabre, no reasigna ni mueve la negociación, y no
  * crea tareas. Volver al asesor de una negociación cerrada es entregarle la conversación, no devolverle el caso.
  *
+ * Con ENTREGA_POR_TURNO, quien no tiene a qué asesor volver recibe uno por turno, y `accion` dice qué falta hacer en el CRM
+ * (aplicarAccion). No rige para los números de India, que no los atienden los asesores. Una `simulacion` no gasta el turno.
+ *
  * Nunca lanza: si Bitrix no responde, el chat va a la cola con el motivo `error_bitrix`.
  */
-export async function asesorParaEntregar(entidades: CrmEntities, linea: string | null | undefined, auth: Auth): Promise<Entrega> {
+export async function asesorParaEntregar(
+  entidades: CrmEntities,
+  linea: string | null | undefined,
+  auth: Auth,
+  persona: Persona = { telefono: null, texto: '', origen: null },
+  simulacion: Simulacion | null = null,
+): Promise<Entrega> {
   if (!entregaAlAsesorAnteriorActiva(linea)) {
     const asesor = await asesorDelChat(entidades, auth);
     return { asesor, negociacion: null, abierta: null, motivo: asesor ? null : 'sin_asesor' };
@@ -184,9 +219,23 @@ export async function asesorParaEntregar(entidades: CrmEntities, linea: string |
     const [u] = await getUsuarios([id], auth);
     return esAsesorValido(u);
   };
+  const turnoActivo = config.entregaPorTurno && !esTelefonoInternacional(persona.telefono);
+  const porTurno = async (e: Omit<Entrega, 'asesor' | 'motivo'>, motivo: string): Promise<Entrega> => {
+    const asesor = await siguienteAsesor(puedeRecibir, simulacion);
+    return asesor ? { ...e, asesor, motivo: null, porTurno: true } : cola(motivo);
+  };
   try {
-    neg = await negociacionParaEntregar(entidades, auth);
+    const busqueda = await negociacionParaEntregar(entidades, persona.telefono, auth);
+    neg = busqueda.neg;
     if (!neg) {
+      const texto = persona.texto.toLowerCase();
+      const puedeCrear =
+        turnoActivo &&
+        config.entregaEmbudoNueva > 0 &&
+        busqueda.contacto > 0 &&
+        config.entregaPalabrasNueva.some((p) => texto.includes(p));
+      const crear = () =>
+        porTurno({ negociacion: null, abierta: null, accion: { tipo: 'crear', contacto: busqueda.contacto, otra: entidades.deal ?? null } }, 'sin_negociacion');
       // Sin negociación de esta marca manda, como siempre, el responsable del lead o del contacto.
       const ficha = entidades.deal
         ? null
@@ -195,9 +244,21 @@ export async function asesorParaEntregar(entidades: CrmEntities, linea: string |
           : entidades.contact
             ? (['crm.contact.get', entidades.contact] as const)
             : null;
-      if (!ficha) return cola(entidades.deal ? 'sin_negociacion' : 'sin_ficha');
-      const asignado = Number((await callCrm<any>(ficha[0], { id: ficha[1] }, auth))?.ASSIGNED_BY_ID ?? 0);
-      return (await puedeRecibir(asignado)) ? { asesor: asignado, negociacion: null, abierta: null, motivo: null } : cola('sin_negociacion');
+      if (!ficha) return puedeCrear ? crear() : cola(entidades.deal ? 'sin_negociacion' : 'sin_ficha');
+      const f = await callCrm<any>(ficha[0], { id: ficha[1] }, auth);
+      const asignado = Number(f?.ASSIGNED_BY_ID ?? 0);
+      if (await puedeRecibir(asignado)) return { asesor: asignado, negociacion: null, abierta: null, motivo: null };
+      const prospectoReciente = !!entidades.lead && !(Date.now() - Date.parse(String(f?.DATE_CREATE ?? '')) > PROSPECTO_RECIENTE_MS);
+      return puedeCrear && !prospectoReciente ? crear() : cola('sin_negociacion');
+    }
+    // Su asesor ya no está activo: el chat va a otro por turno. Solo en el embudo de ventas: los de estudiantes y cobranza los
+    // lleva otra gente. Las de un excluido tampoco: son de otra marca.
+    if (turnoActivo && neg.asignado && neg.embudo === config.entregaEmbudoNueva && !config.entregaExcluidos.includes(neg.asignado)) {
+      const [u] = await getUsuarios([neg.asignado], auth);
+      if (u?.activo === false) {
+        const accion = neg.abierta ? ({ tipo: 'reasignar', anterior: neg.asignado } as const) : undefined;
+        return await porTurno({ negociacion: neg.id, abierta: neg.abierta, accion }, 'responsable_no_valido');
+      }
     }
     if (!neg.abierta && !neg.delChat) {
       if (!config.entregaAsesores.includes(neg.asignado)) return cola('responsable_no_valido');
@@ -212,11 +273,58 @@ export async function asesorParaEntregar(entidades: CrmEntities, linea: string |
   }
 }
 
-/** Lo que queda en la auditoría de una entrega. Con asesor y destino `cola`, Bitrix no aceptó el traspaso a la persona. */
-export function detalleDeEntrega(e: Entrega | null, destino: 'persona' | 'cola' | null): Record<string, unknown> {
-  if (!e) return {};
-  const motivoCola = destino === 'cola' ? (e.motivo ?? 'traspaso_rechazado') : null;
-  return { asesor: e.asesor || null, negociacion: e.negociacion, negociacionAbierta: e.abierta, motivoCola };
+/** Hace en el CRM lo que pide la entrega, cuando el asesor YA recibió el chat. Devuelve lo que quedó, para la auditoría. */
+export async function aplicarAccion(e: Entrega, origen: string | null, auth: Auth): Promise<Record<string, unknown>> {
+  if (e.accion?.tipo === 'crear') {
+    const { contacto, otra } = e.accion;
+    return { negociacionCreada: await crearNegociacionPorTurno({ contacto, asesor: e.asesor, otra, origen }, auth) };
+  }
+  if (e.accion?.tipo === 'reasignar' && e.negociacion) {
+    const { anterior } = e.accion;
+    return { reasignada: await reasignarDeInactivo({ dealId: e.negociacion, anterior, asesor: e.asesor }, auth), responsableAnterior: anterior };
+  }
+  return {};
+}
+
+/**
+ * Entrega un chat que el bot no atiende: decide a quién, traspasa la sesión y, solo si el asesor la recibió, hace lo que falte
+ * en el CRM. En ese orden, una negociación nunca queda con un asesor y su chat con otra persona.
+ *
+ * `detalle` es lo que va a la auditoría. Con asesor y destino `cola`, Bitrix no aceptó el traspaso. Los errores de la cola se
+ * propagan, igual que en entregarSesion.
+ */
+export async function entregarChatSinBot(p: {
+  chatId: string | number;
+  entidades: CrmEntities;
+  linea: string | null | undefined;
+  texto: string;
+  auth: Auth;
+}): Promise<{ destino: 'persona' | 'cola'; detalle: Record<string, unknown> }> {
+  const { chatId, linea, auth } = p;
+  let persona: Persona | undefined;
+  if (entregaAlAsesorAnteriorActiva(linea)) {
+    const remitente = await remitenteDelChat(chatId, auth);
+    const conector = await conectorDelChat(chatId, auth);
+    persona = {
+      telefono: /^\d{8,15}$/.test(remitente ?? '') ? remitente : null, // quien usa nombre de usuario no muestra el número
+      texto: p.texto,
+      origen: conector ? `${linea}|${conector.toUpperCase()}` : null,
+    };
+  }
+  const e = await asesorParaEntregar(p.entidades, linea, auth, persona);
+  const destino = await entregarSesion(chatId, e.asesor, auth);
+  const crm = destino === 'persona' ? await aplicarAccion(e, persona?.origen ?? null, auth) : {};
+  return {
+    destino,
+    detalle: {
+      asesor: e.asesor || null,
+      negociacion: e.negociacion,
+      negociacionAbierta: e.abierta,
+      motivoCola: destino === 'cola' ? (e.motivo ?? 'traspaso_rechazado') : null,
+      ...(e.porTurno ? { porTurno: true } : {}),
+      ...crm,
+    },
+  };
 }
 
 /**

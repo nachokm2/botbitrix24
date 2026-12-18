@@ -140,6 +140,9 @@ const etapasSeguimientoInternacional = [
   ...new Set(listaNumeros(process.env.SEGUIMIENTO_INTERNACIONAL_HORAS, esCarver ? [3, 5, 7, 9, 23] : []).filter((h) => h > 0)),
 ].sort((a, b) => a - b);
 
+// Etapa donde nacen las negociaciones del reparto por turno (crm/repartoPorTurno.ts). Su embudo es el de ventas de la marca.
+const entregaEtapaNueva = (process.env.ENTREGA_ETAPA_NUEVA ?? (esCarver ? 'C73:PREPARATION' : '')).trim();
+
 export const config = {
   port: Number(process.env.PORT ?? 3000),
   /** URL pública del app (Railway o túnel), sin slash final. */
@@ -436,6 +439,16 @@ export const config = {
   entregaExcluidos: listaNumeros(process.env.ENTREGA_EXCLUIDOS, []),
   // Días desde que se creó la negociación cerrada a partir de los cuales ya no se vuelve a su asesor. 0 = sin límite.
   entregaMaxDias: Math.max(0, Number(process.env.ENTREGA_MAX_DIAS ?? 0) || 0),
+  // Reparto por turno entre ENTREGA_ASESORES de los chats sin asesor a quien volver (crm/repartoPorTurno.ts). Apagado por
+  // defecto porque escribe en el CRM: crea la negociación que falta y reasigna las abiertas de alguien que ya no está activo.
+  entregaPorTurno: (process.env.ENTREGA_POR_TURNO ?? 'false').trim().toLowerCase() === 'true',
+  entregaEtapaNueva,
+  entregaEmbudoNueva: Number(/^C(\d+):/.exec(entregaEtapaNueva)?.[1] ?? 0),
+  // Solo se crea una negociación si la persona menciona una de estas palabras: hay quien escribe a esta línea por otra marca.
+  entregaPalabrasNueva: (process.env.ENTREGA_PALABRAS_NUEVA ?? (esCarver ? 'carver' : ''))
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
   // CONTACTO DE CADA ASESOR que la coordinación entregó para dárselo a los clientes: WhatsApp, correo
   // institucional y formulario de postulación, por id de usuario de Bitrix (ver crm/contactoAsesores.ts).
   // Es una variable y no un archivo porque el repositorio es público y los números son personales.

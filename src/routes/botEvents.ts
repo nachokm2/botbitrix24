@@ -50,7 +50,7 @@ import { esperarComoHumano } from '../core/ritmoHumano';
 import { anotarEntrante, fueAbsorbido, esperarFinDeRafaga, tomarRafaga } from '../core/rafaga';
 import { esEnvioNuestroPorChatApp, esRespuestaAutomaticaDeNegocio, adjuntosSonDeLaPlantilla } from '../core/ecos';
 import { asignarAsesorPorTurno } from '../crm/asignacionAsesores';
-import { asesorParaEntregar, detalleDeEntrega, entregaAlAsesorAnteriorActiva, entregarSesion, type Entrega } from '../crm/entregaChat';
+import { entregaAlAsesorAnteriorActiva, entregarChatSinBot, entregarSesion } from '../crm/entregaChat';
 import { asesorSinBotACargo } from '../crm/asesorSinBot';
 import { createSemaphore } from '../util/concurrency';
 import { withKeyedLock } from '../util/distlock';
@@ -221,12 +221,12 @@ async function handle(req: Request) {
       // persona que los repartía a mano (03-12-2026, con el bot de Carver apagado).
       let entregada = false;
       let destino: 'persona' | 'cola' | null = null;
-      let entrega: Entrega | null = null;
+      let detalle: Record<string, unknown> = {};
       const claveEntrega = `entrega:linea:${dialogId}:${sesion ?? '-'}`;
       if (chatId && (await once(claveEntrega, 24 * 3600))) {
         try {
-          entrega = await asesorParaEntregar(await resolveAllEntities(params, chatId, auth), linea, auth);
-          destino = await entregarSesion(chatId, entrega.asesor, auth);
+          const entidades = await resolveAllEntities(params, chatId, auth);
+          ({ destino, detalle } = await entregarChatSinBot({ chatId, entidades, linea, texto: message ?? '', auth }));
           entregada = true;
         } catch (e) {
           // "Operator is not a bot": la sesión ya la tiene una persona. Con cualquier otro error (Bitrix caído) nadie
@@ -238,7 +238,7 @@ async function handle(req: Request) {
       void audit({
         type: 'bot_en_silencio',
         dialogId,
-        detail: { motivo: 'linea_no_permitida', chatId, linea: linea ?? null, entregada, destino, ...detalleDeEntrega(entrega, destino) },
+        detail: { motivo: 'linea_no_permitida', chatId, linea: linea ?? null, entregada, destino, ...detalle },
       });
       return log.info('botMessage: línea fuera de la lista permitida; bot en silencio', { dialogId, chatId, linea, entregada, destino });
     }
@@ -376,11 +376,13 @@ async function handle(req: Request) {
     // atiende, o a la cola, que es lo que haría el canal si el bot no existiera.
     let entregada = false;
     let destino: 'persona' | 'cola' | null = null;
-    let entrega: Entrega | null = null;
+    let detalle: Record<string, unknown> = {};
     try {
       const linea = await lineaDelChat(chatId, auth);
-      if (entregaAlAsesorAnteriorActiva(linea)) entrega = await asesorParaEntregar(await resolveAllEntities(params, chatId, auth), linea, auth);
-      destino = await entregarSesion(chatId, entrega?.asesor ?? 0, auth);
+      if (entregaAlAsesorAnteriorActiva(linea)) {
+        const entidades = await resolveAllEntities(params, chatId, auth);
+        ({ destino, detalle } = await entregarChatSinBot({ chatId, entidades, linea, texto: message ?? '', auth }));
+      } else destino = await entregarSesion(chatId, 0, auth);
       entregada = true;
       if (marca.traspasoPorSesion) await marcarTraspaso(dialogId, sesion, 'horario_asesores');
       void cancelarSeguimiento(dialogId);
@@ -388,7 +390,7 @@ async function handle(req: Request) {
       log.warn('no se pudo entregar la sesión en horario de asesores', { err: String(e), dialogId, chatId });
     }
     inc('bot_en_silencio_horario');
-    void audit({ type: 'bot_en_silencio', dialogId, detail: { motivo: 'horario_asesores', detalle: motivoHorario(), entregada, destino, ...detalleDeEntrega(entrega, destino) } });
+    void audit({ type: 'bot_en_silencio', dialogId, detail: { motivo: 'horario_asesores', detalle: motivoHorario(), entregada, destino, ...detalle } });
     return log.info('botMessage: hay asesores atendiendo; sesión entregada', { dialogId, motivo: motivoHorario(), entregada, destino });
   }
 

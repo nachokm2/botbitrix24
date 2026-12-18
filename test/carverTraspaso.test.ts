@@ -34,16 +34,24 @@ let prospecto: any = {};
 let dealsDelCrm: any[] | null = null;
 /** Método de Bitrix que falla, con su error; null = ninguno. */
 let falla: { metodo: string; error: string } | null = null;
+/** Usuarios que ya no están activos, y contactos que Bitrix devuelve por teléfono. */
+let inactivos: number[] = [];
+let contactosDelTelefono: number[] = [];
+const esDe = (filtro: any, valor: any) => !filtro || [filtro].flat().includes(Number(valor));
 const crm = async (method: string, params: any, auth?: any) => {
   llamadas.push({ method, params, auth });
   if (falla?.metodo === method) throw new Error(`Bitrix ${method}: ${falla.error}`);
   if (method === 'crm.deal.list' && dealsDelCrm) {
     const f = params.filter;
     return dealsDelCrm
-      .filter((d) => (!f.LEAD_ID || Number(d.LEAD_ID) === f.LEAD_ID) && (!f.CONTACT_ID || Number(d.CONTACT_ID) === f.CONTACT_ID))
+      .filter((d) => esDe(f.LEAD_ID, d.LEAD_ID) && esDe(f.CONTACT_ID, d.CONTACT_ID))
       .filter((d) => f.CATEGORY_ID.includes(Number(d.CATEGORY_ID)) && (!f.CLOSED || d.CLOSED === f.CLOSED))
       .sort((a, b) => Number(b.ID) - Number(a.ID));
   }
+  if (method === 'crm.deal.get' && dealsDelCrm?.some((d) => Number(d.ID) === params.id)) return dealsDelCrm.find((d) => Number(d.ID) === params.id);
+  if (method === 'crm.duplicate.findbycomm') return { CONTACT: contactosDelTelefono };
+  if (method === 'crm.deal.add') return 9900;
+  if (method === 'user.get' && inactivos.includes(Number(params.ID))) return [{ ...usuarioDelPortal[0], ACTIVE: false }];
   if (method === 'user.get') return dealsDelCrm && ['767389', '800185'].includes(String(params.ID)) ? [] : usuarioDelPortal; // quien escribe y el bot
   if (method === 'im.dialog.users.list') return participantes;
   if (method === 'im.dialog.get') return { entity_id: dialogEntityId };
@@ -699,7 +707,9 @@ async function conEntrega(fn: (entregar: (o?: any) => Promise<any>) => Promise<v
 
   const entregar = async (o: any = {}) => {
     const n = o.chat ?? ++chatsDePrueba;
-    dialogEntityId = `ank_chats_app24_ca_whats_app|${o.linea ?? '31'}|57300000000|805049`;
+    dialogEntityId = `ank_chats_app24_ca_whats_app|${o.linea ?? '31'}|${o.telefono ?? '57300000000'}|805049`;
+    inactivos = o.inactivos ?? [];
+    contactosDelTelefono = o.contactosDelTelefono ?? [];
     dealsDelCrm = o.deals ?? [];
     negociacion = o.vinculada ?? {};
     prospecto = { ASSIGNED_BY_ID: '800185', ...o.prospecto };
@@ -712,15 +722,17 @@ async function conEntrega(fn: (entregar: (o?: any) => Promise<any>) => Promise<v
     auditorias.length = 0;
     const ev: any = eventoDe(80_000 + ++chatsDePrueba, `21${n}`, '767389', `chat-vuelve-${n}`);
     ev.body.data.PARAMS.CHAT_ENTITY_DATA_2 = o.ficha ?? 'LEAD|5001|COMPANY|0|CONTACT|7001|DEAL|0';
+    if (o.texto) ev.body.data.PARAMS.MESSAGE = o.texto;
     botMessageHandler(ev, res);
     await esperar(() => auditorias.some((a) => a.type === 'bot_en_silencio'));
     const detalle = auditorias.find((a) => a.type === 'bot_en_silencio')?.detail;
-    const escrituras = llamadas.filter((c) => /^(crm\..*\.(update|add|delete)|tasks\.|imbot\.message\.add|im\.notify)/.test(c.method)).map((c) => c.method);
-    assert.deepEqual(escrituras, [], 'solo se entrega el chat: ni la negociación, ni tareas, ni mensajes');
+    const escrituras = llamadas.filter((c) => /^(crm\..*\.(update|add|delete)|tasks\.|imbot\.message\.add|im\.notify)/.test(c.method));
+    if (!o.escribe) assert.deepEqual(escrituras, [], 'solo se entrega el chat: ni la negociación, ni tareas, ni mensajes');
     return {
       asesor: llamadas.find((c) => c.method === 'imopenlines.bot.session.transfer')?.params.USER_ID ?? null,
       cola: llamadas.some((c) => c.method === 'imopenlines.bot.session.operator'),
       detalle,
+      escrituras,
     };
   };
   try {
@@ -729,6 +741,8 @@ async function conEntrega(fn: (entregar: (o?: any) => Promise<any>) => Promise<v
     Object.assign(config, antes);
     dealsDelCrm = null;
     falla = null;
+    inactivos = [];
+    contactosDelTelefono = [];
     dialogEntityId = '';
     negociacion = {};
     prospecto = {};
@@ -834,4 +848,94 @@ test('en horario de asesores rige la misma regla', async () => {
     const r = await entregar({ deals: [deal(9001, GABRIELA, 'Y')] });
     assert.deepEqual([r.detalle.motivo, r.asesor, r.cola], ['horario_asesores', GABRIELA, false]);
   }, horario);
+});
+
+test('ficha duplicada: encuentra la negociación en otro contacto con el mismo teléfono', async () => {
+  await conEntrega(async (entregar) => {
+    const otra = { deals: [deal(9001, GABRIELA, 'Y', { CONTACT_ID: '7002' })], contactosDelTelefono: [7001, 7002] };
+    const r = await entregar(otra);
+    assert.deepEqual([r.asesor, r.detalle.negociacion], [GABRIELA, 9001]);
+    assert.equal((await entregar({ ...otra, deals: [...otra.deals, deal(9002, VALEZKA, 'N')] })).asesor, VALEZKA, 'la abierta de su propio contacto gana');
+  });
+});
+
+// ── Sin asesor a quien volver (18-12-2026): le toca a uno por turno ────────────────────────────────
+const POR_TURNO = { entregaPorTurno: true, internacionalPrefijos: ['+91'] };
+const ANTIGUA = 168765; // ya no está activa
+const DE_OTRA_MARCA = { vinculada: { CATEGORY_ID: '83', ASSIGNED_BY_ID: '9' }, ficha: 'LEAD|0|COMPANY|0|CONTACT|7001|DEAL|3000', texto: 'Hola, info de CARVER' };
+
+test('sin negociación en Carver: si la menciona, va por turno y se crea una a nombre de quien recibió el chat', async () => {
+  await conEntrega(async (entregar) => {
+    const atendieron: number[] = [];
+    for (const contacto of [7101, 7102, 7103]) {
+      const r = await entregar({ ...DE_OTRA_MARCA, ficha: `LEAD|0|COMPANY|0|CONTACT|${contacto}|DEAL|3000`, escribe: true });
+      const [nueva, nota] = r.escrituras;
+      assert.deepEqual(r.escrituras.map((c: any) => c.method), ['crm.deal.add', 'crm.timeline.comment.add'], 'la de la otra marca no se toca');
+      assert.deepEqual(
+        [nueva.params.fields.STAGE_ID, nueva.params.fields.CATEGORY_ID, nueva.params.fields.CONTACT_ID, nueva.params.fields.ASSIGNED_BY_ID, nueva.params.fields.SOURCE_ID],
+        ['C73:PREPARATION', 73, contacto, r.asesor, '31|ANK_CHATS_APP24_CA_WHATS_APP'],
+      );
+      assert.match(nota.params.fields.COMMENT, /#3000/);
+      assert.deepEqual([r.detalle.porTurno, r.detalle.negociacionCreada, r.detalle.motivoCola], [true, 9900, null]);
+      assert.ok(llamadas.findIndex((c) => c.method === 'imopenlines.bot.session.transfer') < llamadas.indexOf(nueva), 'primero el chat, después la negociación');
+      atendieron.push(r.asesor);
+    }
+    assert.equal(atendieron[0], atendieron[2]);
+    assert.deepEqual([...new Set(atendieron)].sort(), [GABRIELA, VALEZKA], 'se turnan');
+  }, POR_TURNO);
+});
+
+test('no se crea una negociación si no menciona Carver, es de India, el prospecto es de hoy, o Bitrix no entregó el chat', async () => {
+  await conEntrega(async (entregar) => {
+    const prospecto = { deals: [], texto: 'info de Carver' };
+    const casos: Array<[string, any]> = [
+      ['no menciona Carver', { ...DE_OTRA_MARCA, texto: 'Hola, info' }],
+      ['de India', { ...DE_OTRA_MARCA, telefono: '919000000000' }],
+      ['prospecto de hoy: Bitrix todavía puede crearla', { ...prospecto, prospecto: { DATE_CREATE: HACE_DIAS(0.1) } }],
+      ['sin saber de cuándo es el prospecto', prospecto],
+      ['Bitrix no acepta el traspaso', { ...DE_OTRA_MARCA, falla: { metodo: 'imopenlines.bot.session.transfer', error: 'OPERATOR_WRONG' } }],
+    ];
+    for (const [caso, o] of casos) assert.equal((await entregar(o)).cola, true, caso);
+    const antiguo = await entregar({ ...prospecto, ficha: 'LEAD|5001|COMPANY|0|CONTACT|7201|DEAL|0', prospecto: { DATE_CREATE: HACE_DIAS(90) }, escribe: true });
+    assert.equal(antiguo.detalle.negociacionCreada, 9900, 'un prospecto antiguo ya no lo convierte nadie');
+  }, POR_TURNO);
+  await conEntrega(async (entregar) => assert.equal((await entregar(DE_OTRA_MARCA)).cola, true, 'apagado: a la cola'), { entregaPorTurno: false });
+});
+
+test('una sola negociación por persona; si Bitrix no la creó, el siguiente intento sí', async () => {
+  await conEntrega(async (entregar) => {
+    const o = { ...DE_OTRA_MARCA, ficha: 'LEAD|0|COMPANY|0|CONTACT|7301|DEAL|3000', escribe: true };
+    const fallo = await entregar({ ...o, falla: { metodo: 'crm.deal.add', error: 'HTTP 503' } });
+    assert.deepEqual([fallo.detalle.destino, fallo.detalle.negociacionCreada], ['persona', null], 'el chat igual quedó entregado');
+    assert.equal((await entregar(o)).detalle.negociacionCreada, 9900);
+    const repetido = await entregar(o);
+    assert.deepEqual([repetido.detalle.negociacionCreada, repetido.escrituras.length], [null, 0]);
+  }, POR_TURNO);
+});
+
+test('asesor que ya no está activo: el chat va por turno y solo se reasigna la negociación abierta', async () => {
+  await conEntrega(async (entregar) => {
+    const abierta = await entregar({ deals: [deal(9001, ANTIGUA, 'N')], inactivos: [ANTIGUA], escribe: true });
+    assert.deepEqual(abierta.escrituras.map((c: any) => c.method), ['crm.deal.update', 'crm.timeline.comment.add']);
+    assert.deepEqual(abierta.escrituras[0].params, { id: 9001, fields: { ASSIGNED_BY_ID: abierta.asesor } }, 'ni la etapa ni nada más');
+    assert.deepEqual([abierta.detalle.reasignada, abierta.detalle.responsableAnterior], [true, ANTIGUA]);
+
+    const cerrada = await entregar({ deals: [deal(9001, ANTIGUA, 'Y')], inactivos: [ANTIGUA] });
+    assert.ok([GABRIELA, VALEZKA].includes(cerrada.asesor), 'la cerrada se entrega sin tocarla');
+
+    const unaInactiva = [1, 2, 3].map(() => ({ deals: [deal(9001, ANTIGUA, 'Y')], inactivos: [ANTIGUA, GABRIELA] }));
+    for (const o of unaInactiva) assert.equal((await entregar(o)).asesor, VALEZKA, 'el turno salta a quien no está activo');
+
+    const casos: Array<[string, any]> = [
+      ['de estudiantes', { deals: [deal(9001, ANTIGUA, 'N', { CATEGORY_ID: '107' })], inactivos: [ANTIGUA] }],
+      ['de un excluido', { deals: [deal(9001, EXCLUIDA, 'N')], inactivos: [EXCLUIDA] }],
+      ['de India', { deals: [deal(9001, ANTIGUA, 'N')], inactivos: [ANTIGUA], telefono: '919000000000' }],
+      ['nadie activo', { deals: [deal(9001, ANTIGUA, 'N')], activo: false }],
+      ['activo, pero fuera de la lista', { deals: [deal(9001, FUERA_DE_LISTA, 'Y')] }],
+    ];
+    for (const [caso, o] of casos) {
+      const r = await entregar(o);
+      assert.deepEqual([r.cola, r.detalle.motivoCola], [true, 'responsable_no_valido'], caso);
+    }
+  }, POR_TURNO);
 });
