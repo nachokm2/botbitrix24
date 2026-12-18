@@ -108,9 +108,16 @@ export type Entrega = { asesor: number; negociacion: number | null; abierta: boo
 
 type Negociacion = { id: number; asignado: number; abierta: boolean; creada: string; delChat: boolean };
 
-/** ¿Rige la entrega al asesor anterior? Pide la lista de asesores: sin ella no se sabe a quién se le puede volver. */
-export function entregaAlAsesorAnteriorActiva(): boolean {
-  return config.entregaAsesorAnterior && config.entregaAsesores.length > 0 && config.embudosPropios.length > 0;
+/** ¿Rige la entrega al asesor anterior en esta línea? Solo en las de la marca (ENTREGA_LINEAS), y con la lista de asesores:
+ *  sin ella no se sabe a quién se le puede volver. Si no se pudo leer la línea, no rige. */
+export function entregaAlAsesorAnteriorActiva(linea: string | null | undefined): boolean {
+  return (
+    config.entregaAsesorAnterior &&
+    !!linea &&
+    config.entregaLineas.includes(linea) &&
+    config.entregaAsesores.length > 0 &&
+    config.embudosPropios.length > 0
+  );
 }
 
 /**
@@ -164,8 +171,8 @@ async function negociacionParaEntregar(entidades: CrmEntities, auth: Auth): Prom
  *
  * Nunca lanza: si Bitrix no responde, el chat va a la cola con el motivo `error_bitrix`.
  */
-export async function asesorParaEntregar(entidades: CrmEntities, auth: Auth): Promise<Entrega> {
-  if (!entregaAlAsesorAnteriorActiva()) {
+export async function asesorParaEntregar(entidades: CrmEntities, linea: string | null | undefined, auth: Auth): Promise<Entrega> {
+  if (!entregaAlAsesorAnteriorActiva(linea)) {
     const asesor = await asesorDelChat(entidades, auth);
     return { asesor, negociacion: null, abierta: null, motivo: asesor ? null : 'sin_asesor' };
   }

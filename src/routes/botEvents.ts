@@ -225,7 +225,7 @@ async function handle(req: Request) {
       const claveEntrega = `entrega:linea:${dialogId}:${sesion ?? '-'}`;
       if (chatId && (await once(claveEntrega, 24 * 3600))) {
         try {
-          entrega = await asesorParaEntregar(await resolveAllEntities(params, chatId, auth), auth);
+          entrega = await asesorParaEntregar(await resolveAllEntities(params, chatId, auth), linea, auth);
           destino = await entregarSesion(chatId, entrega.asesor, auth);
           entregada = true;
         } catch (e) {
@@ -378,7 +378,8 @@ async function handle(req: Request) {
     let destino: 'persona' | 'cola' | null = null;
     let entrega: Entrega | null = null;
     try {
-      if (entregaAlAsesorAnteriorActiva()) entrega = await asesorParaEntregar(await resolveAllEntities(params, chatId, auth), auth);
+      const linea = await lineaDelChat(chatId, auth);
+      if (entregaAlAsesorAnteriorActiva(linea)) entrega = await asesorParaEntregar(await resolveAllEntities(params, chatId, auth), linea, auth);
       destino = await entregarSesion(chatId, entrega?.asesor ?? 0, auth);
       entregada = true;
       if (marca.traspasoPorSesion) await marcarTraspaso(dialogId, sesion, 'horario_asesores');

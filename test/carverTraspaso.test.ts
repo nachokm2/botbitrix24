@@ -696,10 +696,10 @@ async function conEntrega(fn: (entregar: (o?: any) => Promise<any>) => Promise<v
   };
   const antes = Object.fromEntries(Object.keys(nuevos).map((k) => [k, (config as any)[k]]));
   Object.assign(config, nuevos);
-  dialogEntityId = 'ank_chats_app24_ca_whats_app|31|57300000000|805049';
 
   const entregar = async (o: any = {}) => {
     const n = o.chat ?? ++chatsDePrueba;
+    dialogEntityId = `ank_chats_app24_ca_whats_app|${o.linea ?? '31'}|57300000000|805049`;
     dealsDelCrm = o.deals ?? [];
     negociacion = o.vinculada ?? {};
     prospecto = { ASSIGNED_BY_ID: '800185', ...o.prospecto };
@@ -788,6 +788,16 @@ test('sin un asesor que pueda recibirlo, el chat va a la cola y se sabe por qué
     }
     const rechazo = await entregar({ deals: [deal(9001, GABRIELA, 'Y')], falla: { metodo: 'imopenlines.bot.session.transfer', error: 'OPERATOR_WRONG' } });
     assert.deepEqual([rechazo.cola, rechazo.detalle.destino, rechazo.detalle.motivoCola], [true, 'cola', 'traspaso_rechazado']);
+  });
+});
+
+// El portal es compartido: Triple Certificación atiende por la línea 77 y su embudo es el 83 (usuario, 18-12-2026).
+test('rige solo en la línea de Carver: en las demás, todo sigue como antes', async () => {
+  await conEntrega(async (entregar) => {
+    const r = await entregar({ linea: '77', deals: [deal(9001, GABRIELA, 'Y')] });
+    assert.deepEqual([r.asesor, r.cola, r.detalle.negociacion], [null, true, null], 'la cerrada no se busca');
+    assert.equal((await entregar({ linea: '77', deals: [deal(9001, EXCLUIDA, 'N')] })).asesor, EXCLUIDA, 'ni rigen los excluidos');
+    assert.equal((await entregar({ deals: [deal(9001, GABRIELA, 'Y', { CATEGORY_ID: '83' })] })).cola, true, 'en la 31, una de Triple Certificación no cuenta');
   });
 });
 

@@ -20,7 +20,6 @@ import { mensajesDelChat, quienLaTiene, type Mensaje } from './repartoChats';
  * respondió. Ante la duda, el chat se queda donde está.
  */
 
-const LINEA_WHATSAPP = '31';
 /** WhatsApp solo deja escribir libremente en las 24 h que siguen al último mensaje de la persona. */
 const VENTANA_MS = 24 * 3600_000;
 const MAX_CHATS = 40;
@@ -62,7 +61,7 @@ export async function revisarPendiente(chatId: number, operador: number, auth: A
   try {
     const d = await callBitrix<any>('imopenlines.dialog.get', { CHAT_ID: chatId }, auth);
     const [, linea, telefono] = String(d?.entity_id ?? '').split('|');
-    if (linea !== LINEA_WHATSAPP) return queda(`no es de la línea ${LINEA_WHATSAPP}`);
+    if (!entregaAlAsesorAnteriorActiva(linea)) return queda(`línea ${linea || 'desconocida'}: la entrega al asesor anterior no rige ahí`);
     if (esTelefonoInternacional(telefono)) return queda('internacional: no lo atienden los asesores');
     const owner = Number(d?.owner ?? 0);
     if (owner) return queda(owner === config.botId ? 'lo tiene el bot' : `ya lo recogió el usuario ${owner}`);
@@ -82,7 +81,7 @@ export async function revisarPendiente(chatId: number, operador: number, auth: A
       else if (Number(m.id ?? 0) > aviso.id) return queda(`ya escribió el usuario ${autor}`);
     }
 
-    const e = await asesorParaEntregar(parseAllEntities(d?.entity_data_2), auth);
+    const e = await asesorParaEntregar(parseAllEntities(d?.entity_data_2), linea, auth);
     if (!e.asesor || e.asesor === operador) return queda(`sin asesor a quien entregarlo (${e.motivo ?? 'es la coordinadora'})`);
     const ventanaVencida = ultimoDelCliente ? Date.now() - ultimoDelCliente > VENTANA_MS : null;
     return { chatId, asesor: e.asesor, negociacion: e.negociacion, abierta: e.abierta, ventanaVencida };
@@ -139,7 +138,7 @@ export async function entregarPendientesManual(req: Request, res: Response) {
   const st = await getState();
   const auth = st.installAuth ?? st.auth;
   if (!auth) return res.status(400).json({ ok: false, error: 'Sin auth de Bitrix' });
-  if (!entregaAlAsesorAnteriorActiva()) return res.status(400).json({ ok: false, error: 'Falta ENTREGA_ASESORES, o ENTREGA_ASESOR_ANTERIOR está en false' });
+  if (!config.entregaLineas.some(entregaAlAsesorAnteriorActiva)) return res.status(400).json({ ok: false, error: 'Falta ENTREGA_ASESORES, o ENTREGA_ASESOR_ANTERIOR está en false' });
   const operador = config.derivarATodo;
   const chats = [...new Set(String(req.query.chats ?? '').split(',').map((x) => Number(x.replace(/\D/g, ''))).filter(Boolean))];
   if (!operador || !chats.length) return res.status(400).json({ ok: false, error: 'Falta ?chats= (o BITRIX_DERIVAR_A)' });

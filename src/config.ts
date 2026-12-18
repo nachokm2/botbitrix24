@@ -422,6 +422,12 @@ export const config = {
   // caía en la cola, y la coordinadora lo reasignaba a mano (16-12-2026).
   // Interruptor: ENTREGA_ASESOR_ANTERIOR=false vuelve al comportamiento anterior. Sin ENTREGA_ASESORES tampoco rige.
   entregaAsesorAnterior: (process.env.ENTREGA_ASESOR_ANTERIOR ?? 'true').trim().toLowerCase() !== 'false',
+  // Líneas de Open Lines donde rige. El portal es compartido y otras líneas son de otras marcas (Triple Certificación atiende
+  // por la 77): ahí nada cambia. La 31 es el WhatsApp de Carver.
+  entregaLineas: (process.env.ENTREGA_LINEAS ?? (esCarver ? '31' : ''))
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
   // Quiénes reciben el chat de una negociación CERRADA. Es una lista y no el equipo: de los departamentos de Carver pasan
   // también usuarios activos que no venden. Las abiertas siguen la regla del equipo, porque hay responsables fuera de la
   // lista con cartera viva (los del embudo de estudiantes, por ejemplo) y sus chats no deben ir a la cola.
