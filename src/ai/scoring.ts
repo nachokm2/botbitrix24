@@ -21,7 +21,7 @@ import { marca } from '../marca';
 import { once } from '../store/kv';
 import { marcarTraspaso } from '../session';
 import { derivarAResponsableFijo, type Derivacion } from '../crm/asignacionAsesores';
-import { destinoDelChat, entregarSesion } from '../crm/entregaChat';
+import { conNegociacionParaFicha, destinoDelChat, entregarSesion } from '../crm/entregaChat';
 import { motivoParaRetener, fichaDeMatriculaEnCurso } from '../core/retenerChat';
 import { config } from '../config';
 import { inc, recordTokens } from '../obs/metrics';
@@ -184,7 +184,10 @@ export async function procesarScoring(ctx: ScoringCtx): Promise<void> {
   const sess = await getSession(dialogId);
   const cambio = sess.lastScore === undefined || Math.abs(sess.lastScore - evalData.score) >= 10;
 
-  await guardarEvaluacionCrm(crmEntities, evalData, auth, { writeNote: cambio });
+  // La ficha (puntaje, resumen, notas) va a la negociación aunque Bitrix haya dejado el chat pegado al lead. Las
+  // reglas de más abajo (etapa, escalar, llamar, vigilar) siguen mirando solo lo que Bitrix vinculó al chat.
+  const entidadesFicha = await conNegociacionParaFicha(crmEntities, auth);
+  await guardarEvaluacionCrm(entidadesFicha, evalData, auth, { writeNote: cambio });
 
   sess.lastScore = evalData.score;
   sess.intencion = evalData.intencion;
@@ -339,7 +342,7 @@ export async function procesarScoring(ctx: ScoringCtx): Promise<void> {
 
       // Resumen del lead para el asesor (una sola vez).
       if (!sess.briefingDone) {
-        const ent = primaryEntity(crmEntities);
+        const ent = primaryEntity(entidadesFicha);
         if (ent) {
           sess.briefingDone = true;
           void generarBriefing(dialogId, ent, auth);
@@ -372,7 +375,7 @@ export async function procesarScoring(ctx: ScoringCtx): Promise<void> {
     await audit({
       type: 'lead_score',
       dialogId,
-      crmEntity: crmEntities.deal ? `deal#${crmEntities.deal}` : undefined,
+      crmEntity: entidadesFicha.deal ? `deal#${entidadesFicha.deal}` : undefined,
       detail: {
         score: evalData.score,
         intencion: evalData.intencion,
@@ -400,7 +403,10 @@ export async function procesarScoring(ctx: ScoringCtx): Promise<void> {
  * el resumen largo (una sola vez por conversación). Nunca mueve la etapa ni escala ni llama.
  */
 export async function evaluarAlTraspaso(ctx: Pick<ScoringCtx, 'dialogId' | 'crmEntities' | 'auth'>): Promise<void> {
-  const { dialogId, crmEntities, auth } = ctx;
+  const { dialogId, auth } = ctx;
+  // El chat de clic a WhatsApp queda pegado al lead: sin buscar la negociación, el resumen y el briefing no llegaban
+  // a donde mira el asesor (ver conNegociacionParaFicha).
+  const crmEntities = await conNegociacionParaFicha(ctx.crmEntities, auth);
   const evalData = await evaluarLead(await getHistory(dialogId));
   const sess = await getSession(dialogId);
 

@@ -33,7 +33,7 @@ export function destinoDelChat(derivacion: Derivacion | false | undefined): numb
  * negociación en el mismo segundo (y la asigne a un asesor), así que leer el responsable del lead
  * daba el del bot, y el chat se iba a la cola. null si no hay una.
  */
-async function negociacionPropia(entidades: CrmEntities, auth: Auth): Promise<{ ASSIGNED_BY_ID?: string } | null> {
+async function negociacionPropia(entidades: CrmEntities, auth: Auth): Promise<{ ID?: string; ASSIGNED_BY_ID?: string } | null> {
   if (!config.embudosPropios.length) return null;
   const select = ['ID', 'ASSIGNED_BY_ID', 'CATEGORY_ID', 'CLOSED'];
   const order = { ID: 'DESC' };
@@ -50,6 +50,44 @@ async function negociacionPropia(entidades: CrmEntities, auth: Auth): Promise<{ 
     if (Array.isArray(r) && r.length) return r[0];
   }
   return null;
+}
+
+// Una negociación nueva del lead no cambia: se guarda para no repetir la consulta en cada turno de la conversación.
+const negociacionDeFichaCache = new Map<string, { id: number; at: number }>();
+const NEGOCIACION_DE_FICHA_TTL_MS = 30 * 60_000;
+
+/**
+ * Las entidades del chat con la NEGOCIACIÓN agregada cuando Bitrix dejó el chat pegado solo al lead o al contacto.
+ *
+ * Es para dejar la FICHA donde la ve el asesor: puntaje, intención, «Resumen AI» y las notas de evaluación y de
+ * resumen largo. `guardarEvaluacionCrm` escribe esos campos solo en la negociación, y como el chat nuevo de WhatsApp
+ * queda pegado al lead (aunque un robot lo convierta en negociación en el mismo segundo), 87 de cada 95 turnos
+ * llegaban sin negociación: el puntaje se quedaba en el valor por defecto y el resumen en blanco en las 41
+ * negociaciones que el bot atendió el 18-12-2026.
+ *
+ * NO se usa para decidir nada más (mover la etapa, escalar, llamar, vigilar): con la negociación a la vista esas
+ * reglas se activarían en chats donde hoy no corren, como los de clic a WhatsApp retenidos hasta la 3.ª interacción.
+ *
+ * Sin embudos propios (la marca no los declara), con la negociación ya en las entidades o si Bitrix falla, devuelve
+ * las mismas entidades: la ficha sigue yendo al lead o al contacto, como antes.
+ */
+export async function conNegociacionParaFicha(entidades: CrmEntities, auth: Auth): Promise<CrmEntities> {
+  if (entidades.deal || !config.embudosPropios.length) return entidades;
+  const clave = entidades.lead ? `lead:${entidades.lead}` : entidades.contact ? `contact:${entidades.contact}` : '';
+  if (!clave) return entidades;
+  const guardada = negociacionDeFichaCache.get(clave);
+  if (guardada && Date.now() - guardada.at < NEGOCIACION_DE_FICHA_TTL_MS) return { ...entidades, deal: guardada.id };
+  try {
+    const d = await negociacionPropia(entidades, auth);
+    const id = Number(d?.ID ?? 0);
+    if (!id) return entidades; // todavía no hay negociación: el robot convierte el lead unos segundos después
+    if (negociacionDeFichaCache.size > 5000) negociacionDeFichaCache.clear();
+    negociacionDeFichaCache.set(clave, { id, at: Date.now() });
+    return { ...entidades, deal: id };
+  } catch (e) {
+    log.warn('conNegociacionParaFicha: no se pudo buscar la negociación; la ficha va al lead o al contacto', { err: String(e), entidades });
+    return entidades;
+  }
 }
 
 /**
