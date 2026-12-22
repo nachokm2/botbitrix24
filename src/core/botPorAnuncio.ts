@@ -71,6 +71,16 @@ export async function llegadaDeLaSesion(p: { dialogId: string; sesion: string | 
 }
 
 /**
+ * ANUNCIOS_CON_BOT=todos: el bot atiende los chats de cualquier anuncio de clic a WhatsApp, también los de campañas que
+ * se creen después, sin tocar la variable. Pedido del usuario del 22-12-2026. Solo esos anuncios mandan el aviso de Meta
+ * («referral»): el chat que no vino de un anuncio sigue yendo a una persona.
+ */
+const COMODINES = new Set(['todos', 'todas', '*']);
+export function todosLosAnunciosConBot(): boolean {
+  return config.anunciosConBot.some((id) => COMODINES.has(id.toLowerCase()));
+}
+
+/**
  * ¿El bot atiende este chat por el anuncio del que vino? Solo se consulta en una línea donde el bot no atiende.
  * Sin ANUNCIOS_CON_BOT, nunca: la retención de clic a WhatsApp (core/retencionCtwa.ts) decide aparte, con la misma llegada.
  */
@@ -91,7 +101,7 @@ export async function atiendePorAnuncio(p: { dialogId: string; sesion: string | 
     si = config.anunciosConBot.includes(llegada.anuncio);
     if (!si) {
       ({ conjunto, campana } = await datosDelAnuncio(llegada.anuncio));
-      si = [conjunto, campana].some((id) => !!id && config.anunciosConBot.includes(id));
+      si = todosLosAnunciosConBot() || [conjunto, campana].some((id) => !!id && config.anunciosConBot.includes(id));
     }
     void audit({ type: si ? 'bot_por_anuncio' : 'bot_por_anuncio_otro', dialogId: p.dialogId, detail: { anuncio: llegada.anuncio, conjunto: conjunto ?? null, campana: campana ?? null, sesion: p.sesion } });
   }

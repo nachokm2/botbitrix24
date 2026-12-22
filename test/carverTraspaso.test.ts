@@ -579,6 +579,45 @@ test('con el bot apagado, atiende los chats de los anuncios de ANUNCIOS_CON_BOT 
   _limpiarCacheOperadores();
 });
 
+// ANUNCIOS_CON_BOT=todos (22-12-2026): cualquier anuncio de clic a WhatsApp, también los de campañas nuevas.
+test('con ANUNCIOS_CON_BOT=todos, atiende el chat de cualquier anuncio y entrega el que no vino de uno', async () => {
+  const { config } = await import('../src/config');
+  const { _limpiarCacheListaBlanca } = await import('../src/core/listaBlanca');
+  const { _limpiarCacheOperadores } = await import('../src/crm/operadorEnChat');
+  const { anotarLlegadaPorAnuncio } = await import('../src/core/botPorAnuncio');
+  const { setJson } = await import('../src/store/kv');
+  const antes = { lineas: config.openlinesLineasPermitidas, anuncios: config.anunciosConBot, espera: config.anunciosConBotEsperaS };
+  Object.assign(config, { openlinesLineasPermitidas: ['ninguna'], anunciosConBot: ['Todos'], anunciosConBotEsperaS: 0.3 });
+  await setJson('meta:anuncio:777', { anuncio: '777', conjunto: '778', campana: '779' });
+  usuarioDelPortal = [];
+  negociacion = {};
+
+  let n = 0;
+  const chat = async (remitente: string) => {
+    n++;
+    _limpiarCacheListaBlanca();
+    _limpiarCacheOperadores();
+    dialogEntityId = `ank_chats_app24_ca_whats_app|31|${remitente}|805047`;
+    turnos = 0;
+    llamadas.length = 0;
+    auditorias.length = 0;
+    botMessageHandler(eventoDe(1100 + n, `19100${n}`, '767389', `chat-todos-${n}`) as any, res);
+    await esperar(() => turnos > 0 || auditorias.some((a) => a.detail?.motivo === 'linea_no_permitida'));
+    return { bot: turnos > 0, entregado: llamadas.some((c) => /imopenlines\.bot\.session\.(operator|transfer)/.test(c.method)) };
+  };
+
+  await anotarLlegadaPorAnuncio({ telefono: '573002223344', anuncio: '777', fecha: Date.now() });
+  assert.deepEqual(await chat('573002223344'), { bot: true, entregado: false }, 'anuncio de una campaña que no está en ninguna lista: lo atiende el bot');
+  assert.ok(auditorias.some((a) => a.type === 'bot_por_anuncio' && a.detail?.conjunto === '778' && a.detail?.campana === '779'), 'la auditoría sigue anotando conjunto y campaña');
+
+  assert.deepEqual(await chat('573005556677'), { bot: false, entregado: true }, 'sin anuncio: va a una persona');
+
+  Object.assign(config, { openlinesLineasPermitidas: antes.lineas, anunciosConBot: antes.anuncios, anunciosConBotEsperaS: antes.espera });
+  dialogEntityId = '';
+  _limpiarCacheListaBlanca();
+  _limpiarCacheOperadores();
+});
+
 test('sin ANUNCIOS_CON_BOT, una línea fuera de la lista no espera ningún aviso', async () => {
   const { config } = await import('../src/config');
   const { _limpiarCacheListaBlanca } = await import('../src/core/listaBlanca');
