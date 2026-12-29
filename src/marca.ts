@@ -142,6 +142,12 @@ export type Marca = {
    *  recordatorios y avisa a una persona del equipo? En Carver una persona que mencionó el suicidio
    *  recibió cuatro recordatorios de la maestría (chat 1572425, 03-11-2026). */
   protocoloRiesgo: boolean;
+  /** ¿La ficha de la conversación (puntaje, intención, «Resumen AI», nota de evaluación y resumen largo) va a la
+   *  NEGOCIACIÓN del lead cuando Bitrix dejó el chat pegado solo al lead? En Carver el chat de clic a WhatsApp queda
+   *  en el lead aunque el robot lo convierta en negociación en el mismo segundo, y desde el 01-12-2026 ninguna
+   *  negociación atendida por el bot tenía resumen (ver crm/entregaChat.ts, conNegociacionParaFicha). Postgrados
+   *  no se probó con esto: sigue como estaba. */
+  fichaEnLaNegociacion: boolean;
 };
 
 /** Valor de una variable de entorno, o el default si no está definida o está vacía. */
@@ -205,6 +211,7 @@ const POSTGRADOS: Marca = {
   // Postgrados ya manda su brochure por correo al registrar el interés (crm/crmWrite.ts).
   correoInformacion: false,
   protocoloRiesgo: false,
+  fichaEnLaNegociacion: false,
 };
 
 // Identidad de Carver, UNIFICADA (hallazgo 1 de la auditoría del piloto). Convivían tres:
@@ -271,6 +278,7 @@ const CARVER: Marca = {
   respondeSoloEnEspanol: true,
   correoInformacion: true,
   protocoloRiesgo: true,
+  fichaEnLaNegociacion: true,
 };
 
 const MARCAS: Record<MarcaKey, Marca> = { postgrados: POSTGRADOS, carver: CARVER };

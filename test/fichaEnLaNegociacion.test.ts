@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 // resumen largo) no llegaba a donde mira el asesor. La ficha ahora busca la negociación del lead, pero las demás reglas
 // de scoring (mover la etapa, escalar, llamar, vigilar) siguen viendo solo lo que Bitrix vinculó al chat.
 process.env.NODE_ENV = 'test';
+process.env.MARCA = 'carver'; // marca.fichaEnLaNegociacion (Postgrados no: ver fichaEnLaNegociacionPostgrados.test.ts)
 process.env.REDIS_URL = '';
 process.env.DATABASE_URL = '';
 process.env.SCORE_ESCALAR = '80';

@@ -1,5 +1,6 @@
 import { callBitrix, callCrm } from '../bitrix/client';
 import { config } from '../config';
+import { marca } from '../marca';
 import { log } from '../log';
 import type { Auth } from '../store';
 import type { Derivacion } from './asignacionAsesores';
@@ -68,11 +69,12 @@ const NEGOCIACION_DE_FICHA_TTL_MS = 30 * 60_000;
  * NO se usa para decidir nada más (mover la etapa, escalar, llamar, vigilar): con la negociación a la vista esas
  * reglas se activarían en chats donde hoy no corren, como los de clic a WhatsApp retenidos hasta la 3.ª interacción.
  *
- * Sin embudos propios (la marca no los declara), con la negociación ya en las entidades o si Bitrix falla, devuelve
- * las mismas entidades: la ficha sigue yendo al lead o al contacto, como antes.
+ * Solo en la marca que lo pide (marca.fichaEnLaNegociacion: Carver; Postgrados también declara embudos propios y
+ * sigue como estaba). Sin embudos propios, con la negociación ya en las entidades o si Bitrix falla, devuelve las
+ * mismas entidades: la ficha sigue yendo al lead o al contacto, como antes.
  */
 export async function conNegociacionParaFicha(entidades: CrmEntities, auth: Auth): Promise<CrmEntities> {
-  if (entidades.deal || !config.embudosPropios.length) return entidades;
+  if (!marca.fichaEnLaNegociacion || entidades.deal || !config.embudosPropios.length) return entidades;
   const clave = entidades.lead ? `lead:${entidades.lead}` : entidades.contact ? `contact:${entidades.contact}` : '';
   if (!clave) return entidades;
   const guardada = negociacionDeFichaCache.get(clave);
