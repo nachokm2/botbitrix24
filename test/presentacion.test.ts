@@ -55,6 +55,30 @@ test('un saludo que es una frase propia queda primero, sin repetir el «Hola»',
   );
 });
 
+test('un saludo que termina en emoji o en salto de línea no se repite (30-12-2026)', () => {
+  assert.equal(
+    asegurarPresentacion('Hola, Marta 😊 La Licenciatura en Psicología dura 4 años.', 'Basthian Sepúlveda', ORG),
+    `Hola, Marta 😊 Soy Basthian Sepúlveda${FRASE}\n\nLa Licenciatura en Psicología dura 4 años.`,
+  );
+  assert.equal(
+    asegurarPresentacion('Hola, Paula 👋 ¿En qué te puedo ayudar hoy?', 'Sigrid Rodriguez', ORG),
+    `Hola, Paula 👋 Soy Sigrid Rodriguez${FRASE}\n\n¿En qué te puedo ayudar hoy?`,
+  );
+  assert.equal(
+    asegurarPresentacion('¡Hola, Marta! 😊 Te envié el brochure.', 'Basthian Sepúlveda', ORG),
+    `¡Hola, Marta! 😊 Soy Basthian Sepúlveda${FRASE}\n\nTe envié el brochure.`,
+  );
+  assert.equal(
+    asegurarPresentacion('Hola, Marta\n\nTe envié el brochure.', 'Basthian Sepúlveda', ORG),
+    `Hola, Marta. Soy Basthian Sepúlveda${FRASE}\n\nTe envié el brochure.`,
+  );
+  // Un mensaje que empieza con «Hola» en ningún caso lleva dos.
+  for (const r of [
+    asegurarPresentacion('Hola, Marta 😊 La Licenciatura dura 4 años.', 'Basthian Sepúlveda', ORG),
+    asegurarPresentacion('Hola 👋 ¿En qué te ayudo?', 'Basthian Sepúlveda', ORG),
+  ]) assert.equal((r.match(/hola/gi) ?? []).length, 1, r);
+});
+
 test('sin saludo ni nombre, la presentación va antes de todo', () => {
   const r = asegurarPresentacion('Le acabo de enviar el brochure de la Maestría en Psicología directamente a su WhatsApp 📄', 'Jefferson Dávila', ORG);
   assert.equal(r, `Hola, soy Jefferson Dávila${FRASE}\n\nLe acabo de enviar el brochure de la Maestría en Psicología directamente a su WhatsApp 📄`);

@@ -21,6 +21,9 @@ const mayuscula = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s
 /** Un nombre de persona tal como lo escribe el modelo: una o dos palabras con mayúscula. */
 const NOMBRE = '[A-ZÁÉÍÓÚÑ][\\p{L}]+(?:\\s[A-ZÁÉÍÓÚÑ][\\p{L}]+)?';
 
+/** Un emoji (con variantes de tono y uniones), para reconocer un saludo que termina en uno. */
+const EMOJI = '[\\p{Extended_Pictographic}\\u{FE0F}\\u{200D}\\u{1F3FB}-\\u{1F3FF}]';
+
 /** Lo que sigue al nombre: el cargo que entregó la coordinación («orientadora académica») o, si no
  *  está en la lista, una frase que no le asigna género a nadie. */
 export function cargoParaPresentarse(cargo: string | undefined, organizacion: string): string {
@@ -44,12 +47,19 @@ export function asegurarPresentacion(texto: string, asesor: string, organizacion
 
   const frase = `soy ${nombre}, ${cargoParaPresentarse(cargo, organizacion)}.`;
 
-  // Un saludo que es una frase propia: «¡Bienvenida, María Augusta!», «¡Hola!», «Buenas tardes, Luis.»
+  // Un saludo que es una frase propia: «¡Bienvenida, María Augusta!», «¡Hola!», «Buenas tardes, Luis.». También cuando
+  // termina en un emoji o en un salto de línea («Hola, Marta 😊 La Licenciatura…», «Hola, Paula 👋 ¿En qué…»): antes eso
+  // no se reconocía como saludo y salía «Hola, soy … \n\nHola, Marta 😊…», con el saludo dos veces (30-12-2026).
   const saludo = new RegExp(
-    `^(¡?\\s*(?:[Hh]ola|[Bb]uen[oa]s\\s+(?:d[ií]as|tardes|noches)|[Bb]ienvenid[oa])(?:,?\\s+${NOMBRE})?\\s*[.!])\\s*`,
+    `^(¡?\\s*(?:[Hh]ola|[Bb]uen[oa]s\\s+(?:d[ií]as|tardes|noches)|[Bb]ienvenid[oa])(?:,?\\s+${NOMBRE})?` +
+      `(?:\\s*[.!](?:[ \\t]*${EMOJI}+)?|\\s*${EMOJI}+(?:\\s*[.!])?|(?=[ \\t]*\\n)))\\s*`,
     'u',
   ).exec(t);
-  if (saludo) return `${saludo[1]} ${mayuscula(frase)}\n\n${t.slice(saludo[0].length)}`.trim();
+  if (saludo) {
+    // «Hola, Marta» seguido de un salto de línea no tiene cierre: se le pone punto antes de la presentación.
+    const cierre = /[.!]$/.test(saludo[1]) || new RegExp(`${EMOJI}$`, 'u').test(saludo[1]) ? '' : '.';
+    return `${saludo[1]}${cierre} ${mayuscula(frase)}\n\n${t.slice(saludo[0].length)}`.trim();
+  }
 
   // «Hola Yolanda, le envié…»: lo que sigue a «Hola» es su nombre.
   const conHola = new RegExp(`^¡?[Hh]ola,?\\s+(${NOMBRE}),\\s+`, 'u').exec(t);
