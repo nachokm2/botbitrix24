@@ -535,6 +535,15 @@ export const config = {
   // A nombre de quién queda la negociación mientras el bot la retiene (p. ej. 45, «Resp. Autom.»). Sin la variable, el punto
   // de entrada (BITRIX_DERIVAR_A). Si el bot deriva mientras tanto, el punto de entrada la recibe: un robot no es un asesor.
   ctwaResponsableRetenida: Number(process.env.CTWA_RESPONSABLE_RETENIDA ?? 0) || 0,
+  // DERIVACION_APAGADA=true: el bot no deriva ningún chat ni cambia el responsable de ninguna negociación (pedido del
+  // usuario del 30-12-2026, con el bot atendiendo todo el WhatsApp de Carver hasta el 04-01-2027). Apaga:
+  //  - escalar_a_humano: no entrega el chat, no reasigna, no mueve a «Derivados Bot», no crea tarea; el bot sigue
+  //    atendiendo y el caso queda en la auditoría (derivacion_apagada);
+  //  - el escalamiento automático por puntaje y la derivación por silencio;
+  //  - la retención de clic a WhatsApp (que pone la negociación a nombre de CTWA_RESPONSABLE_RETENIDA y a la última
+  //    interacción la devuelve al asesor y le entrega el chat).
+  // Los avisos al responsable (promesas, pagos) siguen. Sin la variable, todo como antes.
+  derivacionApagada: (process.env.DERIVACION_APAGADA ?? '').trim().toLowerCase() === 'true',
   // "Ritmo humano": antes de responder, el bot muestra "escribiendo…" y espera un tiempo ALEATORIO en
   // [min, max] segundos, para que no parezca un bot que contesta al instante. max<=0 lo desactiva
   // (responde de inmediato, como antes). Ver core/ritmoHumano.ts.

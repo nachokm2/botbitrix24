@@ -53,7 +53,7 @@ async function anuncioDe(dialogId: string, chatId: unknown, auth: Auth): Promise
  * (CTWA_RESPONSABLE_RETENIDA o, sin ella, el punto de entrada): a su nombre queda la negociación mientras el bot la retiene.
  */
 export function retencionCtwaActiva(): boolean {
-  return config.ctwaInteracciones > 0 && responsableDeRetencion() > 0;
+  return config.ctwaInteracciones > 0 && responsableDeRetencion() > 0 && !config.derivacionApagada;
 }
 
 /**

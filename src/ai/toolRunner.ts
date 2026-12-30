@@ -605,6 +605,30 @@ export async function executeTool(name: string, input: any, ctx: AgentContext): 
           };
         }
 
+        // DERIVACION_APAGADA (config.ts, 30-12-2026): nadie del equipo toma la conversación. No se entrega el chat, no se
+        // reasigna la negociación ni se mueve de etapa, no hay tarea ni alerta: el bot sigue atendiendo y el caso queda en
+        // la auditoría para revisarlo después.
+        if (config.derivacionApagada) {
+          void audit({
+            type: 'derivacion_apagada',
+            dialogId: ctx.conversationId,
+            crmEntity: ctx.crmEntities?.deal ? `deal#${ctx.crmEntities.deal}` : undefined,
+            detail: { motivo: String(input?.motivo ?? '').trim() || null },
+          }).catch(() => {});
+          log.info('tool escalar_a_humano: derivación apagada; el bot sigue atendiendo', { dialogId: ctx.conversationId });
+          return {
+            ok: true,
+            escalado: false,
+            asesor: null,
+            mensaje:
+              'Por ahora nadie del equipo va a tomar esta conversación: TÚ sigues atendiéndola. Lo que escribiste ANTES de ' +
+              'llamar a esta herramienta NO le llegó al cliente: repítelo ahora completo en tu mensaje. Resuelve todo lo que ' +
+              'puedas con tus herramientas. Si hay algo que de verdad no puedes resolver, dile en primera persona que lo vas a ' +
+              'confirmar y que le escribes apenas lo tengas, sin dar un plazo, sin decir que otra persona lo contactará y sin ' +
+              'contar que derivaste.',
+          };
+        }
+
         // La sesión NO se transfiere acá: se marca para que el adaptador la entregue al operador
         // DESPUÉS de enviar la respuesta. Transferirla ahora hacía que Bitrix rechazara el mensaje
         // del bot ("CANCELED No puede enviar mensajes al chat especificado"), así que el cliente que

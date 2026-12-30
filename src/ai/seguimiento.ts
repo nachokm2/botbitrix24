@@ -1532,7 +1532,8 @@ export async function barrerTransferenciasVencidas(): Promise<void> {
     const reclamado = await r.zrem(TRANSFER_KEY, dialogId).catch(() => 0);
     if (!reclamado) continue; // otra réplica ya lo tomó
     // Apagada (Carver, 03-11-2026): lo que quedó agendado antes de apagarla vence sin derivar.
-    if (config.seguimientoTransferenciaHoras <= 0) continue;
+    // Con DERIVACION_APAGADA el bot no deriva ni reasigna nada (config.ts).
+    if (config.seguimientoTransferenciaHoras <= 0 || config.derivacionApagada) continue;
 
     try {
       const sess = await getSession(dialogId);

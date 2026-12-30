@@ -285,6 +285,8 @@ export async function procesarScoring(ctx: ScoringCtx): Promise<void> {
   // captura de datos en curso (nombre/email/teléfono a medias): se reintenta en el próximo turno,
   // una vez que la secuencia termine o se abandone (ver ALT-Escalación-Prematura).
   if (
+    // Con DERIVACION_APAGADA el bot no deriva ni reasigna nada (config.ts).
+    !config.derivacionApagada &&
     autoEscalarPorScore({
       score: evalData.score,
       scoreEscalar: config.scoreEscalar,
