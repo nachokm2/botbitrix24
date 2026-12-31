@@ -4,7 +4,7 @@ import { tools } from './tools';
 import { marca } from '../marca';
 import { dbAcumularTokens } from '../store/db';
 import { executeTool } from './toolRunner';
-import { detectarIdioma, bloqueIdioma, escritoEnEspanol } from './idioma';
+import { detectarIdioma, bloqueIdioma, escritoEnEspanol, idiomaCarver } from './idioma';
 import { getHistory, setHistory } from './memory';
 import type { AgentContext, ChannelProfile } from '../core/channel';
 import { inc, recordLlmLatency, recordTokens } from '../obs/metrics';
@@ -488,7 +488,10 @@ export async function runAgentTurn(
         ? detectarIdioma(userText)
         : ctx.internacional
           ? detectarIdioma(textoDelUsuario(userText))
-          : 'es';
+          : marca.respondeSoloEnEspanol
+            ? // Carver: español siempre, salvo a quien escribe en inglés (30-12-2026, ver idiomaCarver).
+              idiomaCarver(textoDelUsuario(userText), mensajesAnterioresDelUsuario(history))
+            : 'es';
     const extraIdioma = bloqueIdioma(idioma);
     // Qué día es y cuándo trabaja el equipo: para que "lo confirmo y le respondo" diga cuándo. No en el
     // modo internacional: ese horario es el de Chile, y ahí no hay asesores que vayan a responder.
@@ -532,12 +535,20 @@ export async function runAgentTurn(
             ...(ctx.urlsPermitidas ?? []),
           ],
           internacional: ctx.internacional,
+          ingles: idioma === 'en',
         })
       : text;
     // El primer mensaje del bot dice el nombre del asesor a cargo, aunque el modelo se lo salte
     // (ver core/presentacion.ts).
     if (marca.sePresentaComoAsesor && ctx.identidadAsesor && primerMensaje) {
-      enviado = asegurarPresentacion(enviado, ctx.identidadAsesor.nombre, marca.organizacion, ctx.datosConocidos?.nombre, ctx.identidadAsesor.cargo);
+      enviado = asegurarPresentacion(
+        enviado,
+        ctx.identidadAsesor.nombre,
+        marca.organizacion,
+        ctx.datosConocidos?.nombre,
+        ctx.identidadAsesor.cargo,
+        idioma,
+      );
     }
     // Una clave no se escribe por chat, aunque sea de la misma persona y la haya mandado ella en una
     // captura: el bot copió un usuario y su contraseña en la conversación (ver core/credenciales.ts).
@@ -600,6 +611,15 @@ export async function runAgentTurn(
 }
 
 /** Texto plano del mensaje del cliente (puede venir como bloques con imagen). */
+/** Lo que escribió la persona en los turnos anteriores, del más nuevo al más viejo (sin resultados de herramientas). */
+function mensajesAnterioresDelUsuario(history: any[]): string[] {
+  return (history ?? [])
+    .filter((m: any) => m?.role === 'user')
+    .map((m: any) => textoDelUsuario(m.content))
+    .filter((x) => x.trim())
+    .reverse();
+}
+
 function textoDelUsuario(userText: string | any[]): string {
   if (typeof userText === 'string') return userText;
   return (userText ?? [])
@@ -781,6 +801,8 @@ export async function aplicarGuardian(
     urlsDelAsesor?: string[];
     /** Modo internacional (core/internacional.ts): la respuesta puede no estar en español. */
     internacional?: boolean;
+    /** Carver: la persona escribe en inglés y se le contesta en inglés (ver idiomaCarver en ai/idioma.ts). */
+    ingles?: boolean;
   },
 ): Promise<string> {
   const ctxGuard = {
@@ -848,7 +870,9 @@ export async function aplicarGuardian(
   // Modo internacional: una respuesta en español a quien no escribe en español se pasa a su idioma antes
   // de enviarla (chat1608903, 17-11-2026: «Hola Ashu, bienvenido/a…» a quien escribió en hindi). Se mira el
   // mensaje actual y, si no tiene texto (una foto), los anteriores de la persona.
-  if (t.internacional && escritoEnEspanol(final)) {
+  // Carver, desde el 30-12-2026: lo mismo con quien escribe en inglés. A mitad de una conversación en inglés el
+  // bot contestó en español (chat1736661).
+  if ((t.internacional || t.ingles) && escritoEnEspanol(final)) {
     const suyos = [t.mensajeCliente, ...t.history.filter((m: any) => m?.role === 'user').map((m: any) => textoDelUsuario(m.content)).reverse()]
       .map((x) => String(x ?? '').replace(/https?:\/\/\S+/g, '').trim())
       .filter((x) => /\p{L}{2}/u.test(x));

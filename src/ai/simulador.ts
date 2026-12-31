@@ -4,7 +4,7 @@ import { fichaParaElTurno, bloqueFichaDelEquipo } from '../core/fichaPostulacion
 import { brochureComoEnlace, RESULTADO_ESCALADO_COMO_ASESOR } from './toolRunner';
 import { resultadoParaElModelo } from '../crm/correoInformacion';
 import { mensajeDeRiesgo, BLOQUE_RIESGO } from '../core/riesgo';
-import { detectarIdioma, bloqueIdioma } from './idioma';
+import { detectarIdioma, bloqueIdioma, idiomaCarver } from './idioma';
 import { WHATSAPP_PROFILE } from '../core/channel';
 import { consultarProgramas, detallePrograma } from '../core/catalogTool';
 import { buscarCondiciones } from '../core/condicionesComerciales';
@@ -213,7 +213,8 @@ export async function simularTurno(
       base.systemPrompt +
       (conAsesor ? bloqueIdentidad(conAsesor, historial.length === 0) : '') +
       (fichaDelEquipo ? bloqueFichaDelEquipo(fichaDelEquipo) : '') +
-      (marca.respondeSoloEnEspanol && !internacional ? '' : bloqueIdioma(detectarIdioma(mensaje))) +
+      // Carver: español siempre, salvo a quien escribe en inglés (igual que en ai/agentLoop.ts).
+      bloqueIdioma(marca.respondeSoloEnEspanol && !internacional ? idiomaCarver(mensaje) : detectarIdioma(mensaje)) +
       (marca.respaldaPromesas && !internacional ? bloqueMomento() : '') +
       // Igual que en la conversación real (ai/agentLoop.ts): un mensaje de riesgo no se responde vendiendo.
       (marca.protocoloRiesgo && !internacional && mensajeDeRiesgo(mensaje) ? BLOQUE_RIESGO : '') +

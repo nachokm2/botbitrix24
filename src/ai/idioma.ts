@@ -55,6 +55,11 @@ const MARCAS: Record<Exclude<Idioma, 'es'>, RegExp[]> = {
     // El texto que Meta deja escrito en los anuncios de WhatsApp: "Hello! Can I get more info on
     // this?". Sin esto sumaba una sola marca y quedaba como español.
     /\b(can i|get more|more info|on this)\b/,
+    // Preguntas y frases de quien escribe en inglés de corrido: «I’m looking to start sooner, what about
+    // psychology? How’s the process, what’s the price» sumaba una sola marca y quedaba como español, y el
+    // bot le contestó en español a mitad de una conversación en inglés (chat1736661, 30-12-2026).
+    /\b(what|whats|which|how|hows|where)\b/,
+    /\b(about|looking|interested|sooner|price|cost|course|study|studying)\b/,
   ],
   // Hindi escrito con letras latinas (hinglish), como se escribe mucho por WhatsApp en India. El hindi
   // en devanagari no necesita marcas: se reconoce por la escritura (ver detectarIdioma).
@@ -89,6 +94,7 @@ const norm = (s: string) =>
     .toLowerCase()
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '') // sin acentos: ver la nota de MARCAS
+    .replace(/['’`]/g, '') // «I’m», «what's» → «im», «whats»: el apóstrofo cortaba la palabra
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -127,6 +133,31 @@ const ESPANOL_EN_RESPUESTA: RegExp[] = [
 export function escritoEnEspanol(texto: string): boolean {
   const t = norm(texto);
   return ESPANOL_EN_RESPUESTA.filter((re) => re.test(t)).length >= 3;
+}
+
+/**
+ * Carver contesta siempre en español (lo pidió el 02-11-2026, tras respuestas en portugués a chilenos), con
+ * UNA excepción desde el 30-12-2026: a quien le escribe en inglés se le contesta en inglés. El portugués y
+ * lo demás siguen en español, salvo que la persona pida otro idioma (eso lo resuelve el prompt).
+ *
+ * Se mira el mensaje actual y, si no alcanza para decidir («Ok», «Yes please», «Thanks»), los anteriores de
+ * la persona, del más nuevo al más viejo: sin eso, un «Ok» en medio de una conversación en inglés la pasaba
+ * al español. Un mensaje con palabras de español decide español.
+ */
+export function idiomaCarver(actual: string, anterioresDelMasNuevo: string[] = []): 'es' | 'en' {
+  for (const texto of [actual, ...anterioresDelMasNuevo].slice(0, 5)) {
+    const t = norm(texto);
+    if (!/\p{L}{2}/u.test(t)) continue; // una foto, un emoji: no dice nada
+    if (detectarIdioma(texto) === 'en') return 'en';
+    if (ESPANOL.some((re) => re.test(t))) return 'es';
+  }
+  return 'es';
+}
+
+/** ¿Trae alguna palabra que solo es español? Más laxo que escritoEnEspanol: para frases cortas. */
+export function tieneEspanol(texto: string): boolean {
+  const t = norm(texto);
+  return ESPANOL.some((re) => re.test(t));
 }
 
 const NOMBRE: Record<Idioma, string> = { es: 'español', pt: 'portugués', en: 'inglés', hi: 'hindi' };

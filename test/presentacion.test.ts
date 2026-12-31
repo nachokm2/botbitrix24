@@ -123,3 +123,30 @@ test('en el motor: solo el PRIMER mensaje del bot se presenta, y lo guardado es 
   const sinAsesor = await runAgentTurn({ ...ctx, conversationId: 'chat-sin-asesor', identidadAsesor: null }, 'Hola', '', sinTools);
   assert.doesNotMatch(sinAsesor, /Soy|soy /, 'sin asesor a cargo no inventa un nombre');
 });
+
+// 30-12-2026: a quien escribe en inglés el bot le contesta en inglés, y la presentación tiene que ir en
+// inglés y sin repetir el saludo. Salía «Hola, soy …, del área de orientación académica…\n\nHi Marta! 😊 …».
+test('respuesta en inglés: se presenta en inglés y con un solo saludo (30-12-2026)', () => {
+  const r = asegurarPresentacion(
+    'Hi Marta! 😊 Great that you reached out.\n\nWe offer master\'s degrees and a bachelor\'s degree, all online. Which area interests you most?',
+    'Persona Uno',
+    ORG,
+  );
+  assert.equal(
+    r,
+    "Hi Marta! 😊 I'm Persona Uno, academic advisor at Carver University.\n\nGreat that you reached out.\n\nWe offer master's degrees and a bachelor's degree, all online. Which area interests you most?",
+  );
+  assert.doesNotMatch(r, /hola|orientaci/i);
+  assert.equal(
+    asegurarPresentacion('Hi Paula, we offer the bachelor program in Psychology. How can I help you?', 'Persona Uno', ORG),
+    "Hi Paula, I'm Persona Uno, academic advisor at Carver University.\n\nWe offer the bachelor program in Psychology. How can I help you?",
+  );
+  assert.equal(
+    asegurarPresentacion('Thanks for writing! How can I help you with the program?', 'Persona Uno', ORG),
+    "Hi, I'm Persona Uno, academic advisor at Carver University.\n\nThanks for writing! How can I help you with the program?",
+  );
+  // Si ya se presentó, no se toca; y una respuesta en español sigue igual que antes.
+  const ya = "Hi! I'm Persona Uno, from Carver University. How can I help you?";
+  assert.equal(asegurarPresentacion(ya, 'Persona Uno', ORG), ya);
+  assert.match(asegurarPresentacion('Le acabo de enviar el brochure.', 'Persona Uno', ORG, undefined, undefined, 'en'), /^Hola, soy Persona Uno/);
+});

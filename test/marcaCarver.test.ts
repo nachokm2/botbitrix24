@@ -317,7 +317,10 @@ test('marca=carver: la apostilla es un trámite aparte que se gestiona a través
 test('marca=carver: responde siempre en español salvo que pidan otro idioma', () => {
   assert.equal(marca.respondeSoloEnEspanol, true);
   assert.match(SYSTEM_PROMPT, /responde SIEMPRE en español/);
-  assert.match(SYSTEM_PROMPT, /Cambia de idioma SOLO si la persona te lo pide expresamente/);
+  assert.match(SYSTEM_PROMPT, /cambia de idioma SOLO si la persona te lo pide expresamente/);
+  // 30-12-2026: la única excepción es el inglés, que se detecta por mensaje (ver idiomaCarver en ai/idioma.ts).
+  assert.match(SYSTEM_PROMPT, /La ÚNICA excepción es el inglés/);
+  assert.doesNotMatch(SYSTEM_PROMPT, /aunque la persona escriba en portugués o en inglés/);
 });
 
 // La primera conversación real de Carver llegó como lead SIN negociación: el bot no tenía asesor

@@ -10,6 +10,8 @@
  * que «acompaña en el proceso de admisión».
  */
 
+import { detectarIdioma, escritoEnEspanol, tieneEspanol } from '../ai/idioma';
+
 const normalizar = (s: string) =>
   (s ?? '')
     .normalize('NFD')
@@ -38,12 +40,23 @@ export function cargoParaPresentarse(cargo: string | undefined, organizacion: st
  * `cliente` (su nombre en el CRM) solo sirve para reconocer el vocativo: sin él, «Perfecto, le
  * cuento…» se tomaría por un nombre.
  */
-export function asegurarPresentacion(texto: string, asesor: string, organizacion: string, cliente?: string, cargo?: string): string {
+export function asegurarPresentacion(
+  texto: string,
+  asesor: string,
+  organizacion: string,
+  cliente?: string,
+  cargo?: string,
+  idioma?: string,
+): string {
   const t = (texto ?? '').trim();
   const nombre = (asesor ?? '').trim();
   const primero = normalizar(nombre.split(/\s+/)[0] ?? '');
   if (!t || !primero) return texto;
   if (new RegExp(`(^|[^\\p{L}])${escapar(primero)}([^\\p{L}]|$)`, 'u').test(normalizar(t))) return texto;
+
+  // Una respuesta en inglés se presenta en inglés: antes salía «Hola, soy …, del área de orientación
+  // académica…\n\nHi Marta! 😊 …», con el saludo dos veces y en dos idiomas (chat1736661, 30-12-2026).
+  if (detectarIdioma(t) === 'en' || (idioma === 'en' && !escritoEnEspanol(t) && !tieneEspanol(t))) return presentarseEnIngles(t, nombre, organizacion);
 
   const frase = `soy ${nombre}, ${cargoParaPresentarse(cargo, organizacion)}.`;
 
@@ -71,4 +84,24 @@ export function asegurarPresentacion(texto: string, asesor: string, organizacion
   }
 
   return `Hola, ${frase}\n\n${t}`;
+}
+
+/** La presentación en inglés. «academic advisor» no tiene género, así que sirve para cualquier asesor; el
+ *  cargo de la coordinación viene en español y no se usa aquí. */
+function presentarseEnIngles(t: string, nombre: string, organizacion: string): string {
+  const frase = `I'm ${nombre}, academic advisor at ${organizacion}.`;
+  // «Hi Marta! 😊 Great that…», «Hello!», «Good morning, Luis.»: la presentación va después del saludo.
+  const saludo = new RegExp(
+    `^(\\s*(?:[Hh]i|[Hh]ello|[Hh]ey|[Gg]ood\\s+(?:morning|afternoon|evening)|[Ww]elcome)(?:,?\\s+${NOMBRE})?` +
+      `(?:\\s*[.!](?:[ \\t]*${EMOJI}+)?|\\s*${EMOJI}+(?:\\s*[.!])?|(?=[ \\t]*\\n)))\\s*`,
+    'u',
+  ).exec(t);
+  if (saludo) {
+    const cierre = /[.!]$/.test(saludo[1]) || new RegExp(`${EMOJI}$`, 'u').test(saludo[1]) ? '' : '.';
+    return `${saludo[1]}${cierre} ${frase}\n\n${t.slice(saludo[0].length)}`.trim();
+  }
+  // «Hi Paula, we offer…»: lo que sigue al saludo es su nombre.
+  const conHola = new RegExp(`^(?:[Hh]i|[Hh]ello|[Hh]ey),?\\s+(${NOMBRE}),\\s+`, 'u').exec(t);
+  if (conHola) return `Hi ${conHola[1]}, ${frase}\n\n${mayuscula(t.slice(conHola[0].length))}`;
+  return `Hi, ${frase}\n\n${t}`;
 }

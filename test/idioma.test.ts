@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 process.env.NODE_ENV = 'test';
 process.env.REDIS_URL = '';
 
-const { detectarIdioma, bloqueIdioma } = await import('../src/ai/idioma');
+const { detectarIdioma, bloqueIdioma, idiomaCarver } = await import('../src/ai/idioma');
 
 test('reconoce portugués en mensajes reales', () => {
   for (const t of [
@@ -76,4 +76,28 @@ test('la instrucción solo aparece cuando hace falta', () => {
   assert.match(pt, /portugués/);
   assert.match(pt, /nombres[\s\S]*sin traducirlos/, 'los nombres de los programas no se traducen');
   assert.match(bloqueIdioma('en'), /inglés/);
+});
+
+// 30-12-2026: Carver contesta en inglés a quien le escribe en inglés (el portugués sigue en español). Una
+// persona escribió en inglés y a la tercera respuesta el bot le contestó en español: «I’m looking…» con
+// apóstrofo curvo no sumaba marcas, y el resto eran preguntas que la lista no tenía. Texto inventado.
+test('inglés de corrido con apóstrofos curvos y preguntas sueltas', () => {
+  assert.equal(detectarIdioma('I’m looking to start sooner what about psychology\nAnd how’s the process, what’s the price'), 'en');
+  assert.equal(detectarIdioma('Technology, im looking to course my bachelor’s'), 'en');
+});
+
+test('idiomaCarver: inglés solo si la persona escribe en inglés; un «Ok» no cambia el idioma', () => {
+  assert.equal(idiomaCarver('Hi! I saw an email of you guys and I want more information'), 'en');
+  // Un mensaje que no alcanza para decidir mira los anteriores.
+  assert.equal(idiomaCarver('Ok', ['Hi, how much is the bachelor degree and can you send me the details?']), 'en');
+  assert.equal(idiomaCarver('Yes please', ['What about psychology? How’s the process?']), 'en');
+  assert.equal(idiomaCarver('Ok', ['Hola, quiero información de la maestría']), 'es');
+  // Si la persona pasa al español, se sigue en español.
+  assert.equal(idiomaCarver('Si detállame porfa las opciones', ['What about psychology? How’s the process?']), 'es');
+  // El portugués y lo que no se sabe siguen en español (la regla de Carver del 02-11-2026).
+  assert.equal(idiomaCarver('Bom dia, gostaria de saber quanto custa o mestrado'), 'es');
+  assert.equal(idiomaCarver('Ok'), 'es');
+  assert.equal(idiomaCarver('Cuánto cuesta la maestría y cuándo comienza'), 'es');
+  // «WhatsApp» no es «what».
+  assert.equal(idiomaCarver('Me escribieron por WhatsApp sobre el programa'), 'es');
 });
