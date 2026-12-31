@@ -762,3 +762,11 @@ test('testimonios: si no hay del programa, uno de un programa afín diciendo cu�
   assert.match(SYSTEM_PROMPT, /si no hay uno de ese programa, usa el de un programa afín diciendo de qué programa es, o uno general/);
   assert.match(SYSTEM_PROMPT, /el texto aprobado tal cual y su enlace/);
 });
+
+// 30-12-2026: a quien pidió una beca mayor que el 50% el bot le prometió «lo consulto y te confirmo mañana a
+// las 9:00». No hay otra beca: se responde de una vez, sin prometer ni derivar.
+test('marca=carver: una beca mayor no se promete consultar', () => {
+  assert.match(SYSTEM_PROMPT, /BECA MAYOR O DESCUENTO ADICIONAL \(regla dura\)/);
+  assert.match(SYSTEM_PROMPT, /Beca George Washington Carver Grant del 50% es la beca vigente/);
+  assert.match(SYSTEM_PROMPT, /NO ofrezcas consultarlo ni prometas confirmarlo/);
+});
