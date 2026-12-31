@@ -30,6 +30,7 @@ import { respuestaAPlantilla } from '../core/ecos';
 import { preguntaPorTrabajo } from '../core/preguntasRepetidas';
 import { soloMensajeDelAnuncio } from '../core/ruidoInternacional';
 import { avisarInteresadoParado } from '../core/consultasInternacionales';
+import { clienteEscribeEnIngles, pasarRecordatorioAlIngles } from './recordatorioIngles';
 
 // Seguimiento automático (WhatsApp/Open Lines) en 3 etapas, si el bot respondió y el cliente quedó
 // en silencio — las TRES ancladas a la MISMA última respuesta del bot (no una después de la otra):
@@ -1194,7 +1195,20 @@ export async function generarMensajeSeguimiento(
   if (!texto) return null;
   // El modelo escribe «escribame» o «escribeme» sin tilde con frecuencia.
   texto = texto.replace(/\b([Ee])scribame\b/g, '$1scríbame').replace(/\b([Ee])scribeme\b/g, '$1scríbeme');
-  return contacto ? `${texto} ${contacto}` : texto;
+  const completo = contacto ? `${texto} ${contacto}` : texto;
+  // Carver, desde el 30-12-2026: a quien le escribe en inglés, el recordatorio (ya revisado en español) se le
+  // manda en inglés, con la línea de contacto incluida. Si la traducción no sirve, sale en español.
+  if (marca.respondeSoloEnEspanol && !internacional && clienteEscribeEnIngles(t)) {
+    const ingles = await pasarRecordatorioAlIngles(completo, async (system, x) => {
+      const resp = await anthropic.messages.create({ model: CLASSIFIER, max_tokens: 400, temperature: 0, system, messages: [{ role: 'user', content: x }] });
+      recordTokens((resp as any).usage);
+      return (resp.content as any[]).filter((b) => b.type === 'text').map((b) => b.text).join('');
+    });
+    inc(ingles ? 'seguimiento_en_ingles' : 'seguimiento_ingles_fallido');
+    if (!ingles) log.warn('seguimiento: no se pudo pasar el recordatorio al inglés; sale en español', { dialogId, etapa });
+    if (ingles) return ingles;
+  }
+  return completo;
 }
 
 /** Instrucciones para decidir si a alguien del modo internacional le sirven los recordatorios. */
