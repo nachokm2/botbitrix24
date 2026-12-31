@@ -32,6 +32,8 @@ export type Aviso = {
   tarea?: boolean;
   /** Mientras dure, no se repite el mismo aviso para el mismo chat. */
   ttlSeg: number;
+  /** Solo al responsable de la negociación: sin uno válido no se avisa a nadie (no va al supervisor). */
+  soloResponsable?: boolean;
 };
 
 export type ResultadoAviso = { avisado: boolean; destino: number | null; motivo?: string };
@@ -56,6 +58,11 @@ export async function avisarAlResponsable(a: Aviso, auth: Auth): Promise<Resulta
   if (!(await once(candado, a.ttlSeg))) return { avisado: false, destino: null, motivo: 'ya_avisado' };
 
   const responsable = await responsableValido(a.dealId, auth);
+  if (a.soloResponsable && !responsable) {
+    await kvDel(candado).catch(() => {});
+    void audit({ type: 'aviso_asesor', dialogId: a.dialogId, crmEntity: a.dealId ? `deal#${a.dealId}` : undefined, detail: { tipo: a.tipo, destino: null, motivo: 'sin_responsable' } }).catch(() => {});
+    return { avisado: false, destino: null, motivo: 'sin_responsable' };
+  }
   const destino = responsable ?? (supervisor() || null);
   if (!destino) {
     await kvDel(candado).catch(() => {});

@@ -606,14 +606,30 @@ export async function executeTool(name: string, input: any, ctx: AgentContext): 
         }
 
         // DERIVACION_APAGADA (config.ts, 30-12-2026): nadie del equipo toma la conversación. No se entrega el chat, no se
-        // reasigna la negociación ni se mueve de etapa, no hay tarea ni alerta: el bot sigue atendiendo y el caso queda en
-        // la auditoría para revisarlo después.
+        // reasigna la negociación ni se mueve de etapa: el bot sigue atendiendo. Lo pendiente sí se le avisa al
+        // responsable ACTUAL de la negociación (notificación y tarea, sin tocar la negociación): sin eso, «lo consulto y
+        // te escribo» no le llegaba a nadie (chat1722713, 30-12-2026). Sin responsable válido no se avisa a nadie.
         if (config.derivacionApagada) {
+          const motivo = String(input?.motivo ?? '').trim();
+          const aviso = await avisarAlResponsable(
+            {
+              tipo: 'promesa',
+              dialogId: ctx.conversationId,
+              dealId: ctx.crmEntities?.deal,
+              chatId: ctx.chatId,
+              titulo: '📌 Quedó una respuesta pendiente con un cliente',
+              detalle: `${motivo || 'El asistente quedó de confirmarle algo.'}\nEl chat sigue con el asistente: respóndale por el chat de la negociación.`,
+              tarea: true,
+              ttlSeg: 6 * 3600,
+              soloResponsable: true,
+            },
+            ctx.auth,
+          ).catch(() => ({ avisado: false, destino: null }));
           void audit({
             type: 'derivacion_apagada',
             dialogId: ctx.conversationId,
             crmEntity: ctx.crmEntities?.deal ? `deal#${ctx.crmEntities.deal}` : undefined,
-            detail: { motivo: String(input?.motivo ?? '').trim() || null },
+            detail: { motivo: motivo || null, avisado: aviso.avisado, destino: aviso.destino },
           }).catch(() => {});
           log.info('tool escalar_a_humano: derivación apagada; el bot sigue atendiendo', { dialogId: ctx.conversationId });
           return {
