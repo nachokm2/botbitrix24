@@ -60,6 +60,15 @@ const MARCAS: Record<Exclude<Idioma, 'es'>, RegExp[]> = {
     // bot le contestó en español a mitad de una conversación en inglés (chat1736661, 30-12-2026).
     /\b(what|whats|which|how|hows|where)\b/,
     /\b(about|looking|interested|sooner|price|cost|course|study|studying)\b/,
+    // Inglés conversacional: respuestas y preguntas cortas de quien ya viene escribiendo en inglés. «Is the
+    // certificate being sent?» sumaba una sola marca y el bot le contestó en español (chat1735851,
+    // 31-12-2026). «do» va solo como «do you/do i/do we»: suelto es la contracción portuguesa («o preço do
+    // curso»). Siguen fuera «me», «master» y «no», que también son español.
+    /\b(yes|ok|okay|sure)\b/,
+    /\b(is|are|have|do you|do i|do we)\b/,
+    /\b(you|your)\b/,
+    /\b(when)\b/,
+    /\b(send|details|fees)\b/,
   ],
   // Hindi escrito con letras latinas (hinglish), como se escribe mucho por WhatsApp en India. El hindi
   // en devanagari no necesita marcas: se reconoce por la escritura (ver detectarIdioma).
@@ -98,17 +107,35 @@ const norm = (s: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
+/** Marcas de cada idioma en un texto ya normalizado, de la que más suma a la que menos. */
+function puntajes(t: string) {
+  return (Object.keys(MARCAS) as Array<Exclude<Idioma, 'es'>>)
+    .map((idioma) => ({ idioma, n: MARCAS[idioma].filter((re) => re.test(t)).length }))
+    .sort((a, b) => b.n - a.n);
+}
+
+/**
+ * La persona pide el idioma con todas sus letras: «English», «in English please», «en inglés». Es la señal
+ * más clara que puede dar, y no trae ninguna marca: en el chat1735851 la persona escribió «English» al principio y
+ * después solo frases sueltas («online», «Business knowledge»), y el bot terminó contestándole en español.
+ */
+const PIDE_INGLES = /^(in |en )?(english|ingles)( please| por favor)?[.!]*$/;
+
+/**
+ * Cuántos mensajes de la persona se miran hacia atrás cuando el actual no alcanza para decidir. Eran 5: en
+ * el chat1735851 el «English» quedaba séptimo, detrás de «Yes», «online» y tres frases sin marcas. Solo
+ * se saltan mensajes que no dicen nada: el primero que decide (en inglés o en español) corta la búsqueda.
+ */
+const VENTANA_ANTERIORES = 8;
+
 export function detectarIdioma(texto: string): Idioma {
   if (/[ऀ-ॿ]/.test(String(texto ?? ''))) return 'hi'; // devanagari: no hay duda posible
   const t = norm(texto);
   if (t.length < MINIMO_CARACTERES) return 'es';
-  const puntajes = (Object.keys(MARCAS) as Array<Exclude<Idioma, 'es'>>)
-    .map((idioma) => ({ idioma, n: MARCAS[idioma].filter((re) => re.test(t)).length }))
-    .sort((a, b) => b.n - a.n);
-  const mejor = puntajes[0];
+  const [mejor, segundo] = puntajes(t);
   if (!mejor || mejor.n < MINIMO_MARCAS) return 'es';
   // Empate entre dos idiomas: no hay señal clara, se queda en español.
-  if (puntajes.length > 1 && puntajes[1].n === mejor.n) return 'es';
+  if (segundo && segundo.n === mejor.n) return 'es';
   // El otro idioma tiene que ganarle al español, no solo llegar al mínimo.
   if (ESPANOL.filter((re) => re.test(t)).length >= mejor.n) return 'es';
   return mejor.idioma;
@@ -145,11 +172,43 @@ export function escritoEnEspanol(texto: string): boolean {
  * al español. Un mensaje con palabras de español decide español.
  */
 export function idiomaCarver(actual: string, anterioresDelMasNuevo: string[] = []): 'es' | 'en' {
-  for (const texto of [actual, ...anterioresDelMasNuevo].slice(0, 5)) {
+  for (const texto of [actual, ...anterioresDelMasNuevo].slice(0, VENTANA_ANTERIORES)) {
     const t = norm(texto);
     if (!/\p{L}{2}/u.test(t)) continue; // una foto, un emoji: no dice nada
+    if (PIDE_INGLES.test(t)) return 'en';
     if (detectarIdioma(texto) === 'en') return 'en';
     if (ESPANOL.some((re) => re.test(t))) return 'es';
+  }
+  return 'es';
+}
+
+/**
+ * Modo internacional (piloto India): el público no habla español, así que la vara para salir del español es
+ * más baja que en detectarIdioma. Basta UNA marca de un idioma si el mensaje no trae ninguna palabra de
+ * español (y no empata con otro idioma). Un mensaje corto («Yes», «Ok», «PDF») o dudoso (sin marcas, o con
+ * empate) no decide: se mira el anterior de la persona, del más nuevo al más viejo, y se conserva el idioma
+ * en que venía escribiendo. Antes, un «Business knowledge» en medio de una conversación en inglés caía en
+ * español.
+ *
+ * Un mensaje con palabras de español decide español solo si el otro idioma no le gana en marcas (la misma
+ * regla de detectarIdioma). Si nada decide, español, como siempre.
+ */
+export function idiomaInternacional(actual: string, anterioresDelMasNuevo: string[] = []): Idioma {
+  for (const texto of [actual, ...anterioresDelMasNuevo].slice(0, VENTANA_ANTERIORES)) {
+    if (/[ऀ-ॿ]/.test(String(texto ?? ''))) return 'hi'; // devanagari: no hay duda posible
+    const t = norm(texto);
+    if (!/\p{L}{2}/u.test(t)) continue; // una foto, un emoji: no dice nada
+    if (PIDE_INGLES.test(t)) return 'en';
+    if (t.length < MINIMO_CARACTERES) continue; // corto: se conserva el idioma que venía
+    const [mejor, segundo] = puntajes(t);
+    const espanol = ESPANOL.filter((re) => re.test(t)).length;
+    const empate = !!segundo && segundo.n === mejor.n;
+    if (espanol === 0) {
+      if (mejor.n >= 1 && !empate) return mejor.idioma;
+      continue; // sin marcas o con empate: dudoso
+    }
+    if (mejor.n >= MINIMO_MARCAS && mejor.n > espanol && !empate) return mejor.idioma;
+    return 'es';
   }
   return 'es';
 }

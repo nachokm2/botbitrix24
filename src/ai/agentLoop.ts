@@ -4,7 +4,7 @@ import { tools } from './tools';
 import { marca } from '../marca';
 import { dbAcumularTokens } from '../store/db';
 import { executeTool } from './toolRunner';
-import { detectarIdioma, bloqueIdioma, escritoEnEspanol, idiomaCarver } from './idioma';
+import { detectarIdioma, bloqueIdioma, escritoEnEspanol, idiomaCarver, idiomaInternacional } from './idioma';
 import { getHistory, setHistory } from './memory';
 import type { AgentContext, ChannelProfile } from '../core/channel';
 import { inc, recordLlmLatency, recordTokens } from '../obs/metrics';
@@ -483,15 +483,16 @@ export async function runAgentTurn(
     // en español, la regla está fija en el prompt y no se detecta nada (salvo en el modo internacional).
     // En el modo internacional también cuando el mensaje trae una imagen (la del anuncio): sin esto, el
     // texto en hindi que la acompañaba quedó sin nota de idioma (chat1608903, 17-11-2026).
-    const idioma =
-      typeof userText === 'string' && (profile.respondeEnIdiomaDelCliente || !marca.respondeSoloEnEspanol)
+    // Modo internacional: un mensaje corto o dudoso conserva el idioma en que la persona venía escribiendo
+    // (ver idiomaInternacional; chat1735851, 31-12-2026).
+    const idioma = ctx.internacional
+      ? idiomaInternacional(textoDelUsuario(userText), mensajesAnterioresDelUsuario(history))
+      : typeof userText === 'string' && (profile.respondeEnIdiomaDelCliente || !marca.respondeSoloEnEspanol)
         ? detectarIdioma(userText)
-        : ctx.internacional
-          ? detectarIdioma(textoDelUsuario(userText))
-          : marca.respondeSoloEnEspanol
-            ? // Carver: español siempre, salvo a quien escribe en inglés (30-12-2026, ver idiomaCarver).
-              idiomaCarver(textoDelUsuario(userText), mensajesAnterioresDelUsuario(history))
-            : 'es';
+        : marca.respondeSoloEnEspanol
+          ? // Carver: español siempre, salvo a quien escribe en inglés (30-12-2026, ver idiomaCarver).
+            idiomaCarver(textoDelUsuario(userText), mensajesAnterioresDelUsuario(history))
+          : 'es';
     const extraIdioma = bloqueIdioma(idioma);
     // Qué día es y cuándo trabaja el equipo: para que "lo confirmo y le respondo" diga cuándo. No en el
     // modo internacional: ese horario es el de Chile, y ahí no hay asesores que vayan a responder.

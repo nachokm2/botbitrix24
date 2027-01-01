@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 process.env.NODE_ENV = 'test';
 process.env.REDIS_URL = '';
 
-const { detectarIdioma, bloqueIdioma, idiomaCarver } = await import('../src/ai/idioma');
+const { detectarIdioma, bloqueIdioma, idiomaCarver, idiomaInternacional } = await import('../src/ai/idioma');
 
 test('reconoce portugués en mensajes reales', () => {
   for (const t of [
@@ -100,4 +100,52 @@ test('idiomaCarver: inglés solo si la persona escribe en inglés; un «Ok» no 
   assert.equal(idiomaCarver('Cuánto cuesta la maestría y cuándo comienza'), 'es');
   // «WhatsApp» no es «what».
   assert.equal(idiomaCarver('Me escribieron por WhatsApp sobre el programa'), 'es');
+});
+
+// 31-12-2026 (chat1735851): una persona pidió «English» al principio y después escribió frases sueltas en inglés.
+// El bot le contestó en español a «Is the certificate being sent?» (una sola marca) y a «Business knowledge»
+// (ninguna). Los mensajes son los del chat; los anteriores van del más nuevo al más viejo, como en la real.
+const ANTERIORES_REALES = ['Business knowledge', 'online', 'From somaali', 'National Security College', 'Yes', 'English'];
+
+test('inglés conversacional: «Is the certificate being sent?» ya suma dos marcas', () => {
+  assert.equal(detectarIdioma('Is the certificate being sent?'), 'en');
+  assert.equal(idiomaCarver('Is the certificate being sent?'), 'en');
+  assert.equal(idiomaInternacional('Is the certificate being sent?'), 'en');
+  assert.equal(detectarIdioma('Yes, please send me the fees and details'), 'en');
+  assert.equal(detectarIdioma('When do you start the next class?'), 'en');
+});
+
+test('«Business knowledge» conserva el inglés en que venía escribiendo la persona', () => {
+  assert.equal(idiomaCarver('Business knowledge', ANTERIORES_REALES), 'en');
+  assert.equal(idiomaInternacional('Business knowledge', ANTERIORES_REALES), 'en');
+  // Sin nada antes, una frase sin marcas sigue en español (no se adivina).
+  assert.equal(idiomaCarver('Business knowledge'), 'es');
+  assert.equal(idiomaInternacional('Business knowledge'), 'es');
+});
+
+test('pedir el idioma con todas sus letras decide', () => {
+  for (const t of ['English', 'in English please', 'En inglés', 'english!']) {
+    assert.equal(idiomaCarver(t), 'en', t);
+    assert.equal(idiomaInternacional(t), 'en', t);
+  }
+});
+
+test('modo internacional: basta una marca si no hay español; corto o dudoso conserva el idioma', () => {
+  assert.equal(idiomaInternacional('I need this course for my job'), 'en'); // una sola marca («for»)
+  assert.equal(idiomaInternacional('Ok', ['Can you send me the fees?']), 'en');
+  assert.equal(idiomaInternacional('PDF', ['Can you send me the fees?']), 'en');
+  assert.equal(idiomaInternacional('Data analyst role', ['Mujhe fees kitni hai batao']), 'hi');
+  assert.equal(idiomaInternacional('Ok', ['नमस्ते, कोर्स के बारे में बताइए']), 'hi');
+  // El español sigue decidiendo español, y lo que no se sabe queda en español.
+  assert.equal(idiomaInternacional('Hola, quiero saber cuánto cuesta el curso'), 'es');
+  assert.equal(idiomaInternacional('Ok', ['Hola, quiero saber cuánto cuesta el curso']), 'es');
+  assert.equal(idiomaInternacional('Ok'), 'es');
+  // En Carver (fuera del modo internacional) la vara sigue en dos marcas: «ok» solo no pasa al inglés.
+  assert.equal(idiomaCarver('Ok perfecto, excelente opción'), 'es');
+});
+
+test('«me», «master» y «no» no cuentan como inglés; «do» suelto tampoco (es portugués)', () => {
+  assert.equal(idiomaInternacional('No me interesa el master'), 'es');
+  assert.equal(detectarIdioma('Olá, qual é o preço do curso?'), 'es');
+  assert.equal(idiomaCarver('Me puedes mandar info del master por favor'), 'es');
 });
